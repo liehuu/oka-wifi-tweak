@@ -1,6 +1,6 @@
 # Oka WiFi 传输增强（com.oka.wifitweak）
 
-针对 **Oka Files / Blinker 1.7.5**（`com.blinker.documents`）的越狱插件，实现六组功能（功能 4 桌面动态图标 v1.6.10 已移除，编号保留不变；功能 6 为 v1.6.11 新增，v1.6.12 修复其挂载不生效，v1.6.13 修复胶囊点击无响应）：
+针对 **Oka Files / Blinker 1.7.5**（`com.blinker.documents`）的越狱插件，实现六组功能（功能 4 桌面动态图标 v1.6.10 已移除，编号保留不变；功能 6 为 v1.6.11 新增，v1.6.12 修复其挂载不生效，v1.6.13 修复胶囊点击无响应，v1.6.14 修复首次点击必提示「没找到传输服务」并加点击反馈动画）：
 
 | # | 功能 | 效果 |
 |---|---|---|
@@ -9,7 +9,7 @@
 | 3 | 电脑网页端增强（v1.1.8） | 保留原 `Upload Files` 按钮；**整个页面就是放置区**（没有独立拖放框），把单个/多个文件、整个文件夹拖进网页任意位置即可上传（拖入时全屏提示 + 成功/失败汇总 + 失败重试）；**复用原版行末「移动」按钮与原弹窗**，增强为目录浏览 + 可勾选批量移动 + 结果反馈。v1.1.2：**文件夹置顶**、**顶部紧凑**、**任务面板默认折叠**；v1.1.5：文件夹琥珀黄 + 行内重命名按钮；**v1.1.6：删除按钮挪到最右、重命名在它左边；文件名左侧整片区域点一下即选中；每行新增下载按钮，文件直接下载、整个文件夹自动打成 ZIP；点行不再下载**；**v1.1.7：点文件夹行进入目录、点文件行在线预览 txt / pdf / mp4 / 图片 / 音频；目录 ZIP 显式带顶层文件夹；图标列按文件类型显示不同图标**；**v1.1.8：下载改 Blob 保存，不再触发 Chrome「已阻止不安全的下载」；PDF 预览可用；目录下载不再引发 IDM 弹一堆窗口**；**v1.1.9：彻底删掉导航式下载（「等二三十秒 + 已阻止不安全的下载 + IDM 接管」的根因）；每行显示最后修改时间**；**v1.2.0：每行新增「复制下载链接」，把真实下载地址发给别人，对方浏览器 / IDM / 迅雷直接下载** |
 | 4 | 桌面动态图标（v1.6.6 引入，**v1.6.10 已移除**） | 曾实现「WiFi 传输开着时桌面 App 图标自动红染绿、关时回默认原图标」。v1.6.6–v1.6.9.2 六个版本持续修注入链路，真机始终未生效（用户 2026-11-28 最终反馈「没生效」）。v1.6.10 整体移除：dylib 切换链、安装期 helper、共源常量头与全部正向闸门已删，构建改负向闸门防回流；装 / 卸 deb 都会顺手清理旧版可能注入的残留（见「功能 4」节）。**功能 1 / 2 / 3 / 5 不受影响** |
 | 5 | 服务假死自愈（v1.6.7） | 开着 WiFi 传输放着不管，监听 socket 可能被系统回收而「假死」：实例 `isRunning` 仍报 YES、宿主显示「已连接」，但电脑网页打不开。v1.6.7 起每 45s 用**本地回环 connect 实测**端口（不读恒 YES 的 `isRunning`），回前台时也顺手探一次；确认死了就自动重放一次「关开」（同一条 hook 路，suspend=NO / 密码头 / 端口 fallback 全量补齐），90s 内不重复。可用 `ServiceHeal` 偏好关掉 |
-| 6 | 导航栏 WiFi 传输开关（v1.6.11 起，v1.6.12 修复挂载，v1.6.13 修复点击无响应） | 文件列表页导航栏、左侧三条横线（侧边栏图标）右边的空白区加一颗胶囊开关，实时显示传输状态（**未开启 / 待连接 / 已连接 / 已停止**），点一下即开、再点即关。状态取自 GCDWebServer 的真实运行态与活跃连接数（`_activeConnections`），不是猜的。详见「功能 6」节 |
+| 6 | 导航栏 WiFi 传输开关（v1.6.11 起，v1.6.12 修复挂载，v1.6.13 修复点击无响应，v1.6.14 修复首次点击 + 点击反馈动画） | 文件列表页导航栏、左侧三条横线（侧边栏图标）右边的空白区加一颗胶囊开关，实时显示传输状态（**未开启 / 待连接 / 已连接 / 已停止**），点一下即开、再点即关。状态取自 GCDWebServer 的真实运行态与活跃连接数（`_activeConnections`），不是猜的。详见「功能 6」节 |
 
 > **v1.1.9：下载慢/被拦的真正根因已清除，并新增「最后修改时间」列。**
 >
@@ -360,7 +360,7 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 
 **同时补上了自证通道**：加 `GET /oka-xfer`，返回 `route`（走的是 A/B/C 哪条）、`host`（宿主类名）、`calls`（装挂被调了几次，0 = hook 根本没跑）、`taps`（胶囊被点了几次，0 = 手势没触发）、`ctlAlive` / `ctlInWindow`（胶囊是否还活着、是否真的在视图树上）、`frame`（实际几何）、`hidden` / `alpha`、`state`、`serverRunning`、`port`。理由是这次的教训：挂错了**没有任何痕迹可查**，用户只能说「没出现」，而本机既没有 clang（无法编译验证）也没有越狱设备（无法真机复现），只能靠静态反汇编推断，推错一次就是一个版本。有了这个接口，下次出问题打开 `http://<地址>/oka-xfer` 就能看到事实，不必再猜。
 
-**闸门**：`devkit/check-navswitch.py`（14 条判据，全部落在函数体内并检查调用形态与顺序——不写「标识符存在」这类永真判据）+ `devkit/selftest-navswitch.py`（23 个破坏样本，每条都要求**对应判据键精确变红**；只断言「返回 1」会放过「A 判据误拦了 B 的样本、B 其实从未被验证」这种假绿）。另有 2 个良性扰动样本，防判据过严。v1.6.13 起每条样本还要过「剥注释后必须真的变了」的锚点校验（防注入打在注释行上、样本变假）；产物层同向判据在 `build.sh`：dylib 必须含 mangled 类名与四个状态文案。
+**闸门**：`devkit/check-navswitch.py`（16 条判据，全部落在函数体内并检查调用形态与顺序——不写「标识符存在」这类永真判据）+ `devkit/selftest-navswitch.py`（29 个破坏样本，每条都要求**对应判据键精确变红**；只断言「返回 1」会放过「A 判据误拦了 B 的样本、B 其实从未被验证」这种假绿）。另有 2 个良性扰动样本，防判据过严。v1.6.13 起每条样本还要过「剥注释后必须真的变了」的锚点校验（防注入打在注释行上、样本变假）；产物层同向判据在 `build.sh`：dylib 必须含 mangled 类名与四个状态文案。
 
 其中一条破坏样本就是 **v1.6.11 的真身**（「守卫退回只判 `navigationController` 非 nil」）。它当年能过闸门，因为闸门就是这么写的——现在留作永久反证：判据一放松回那个形态，立刻变红。
 
@@ -374,6 +374,19 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 
 - `/oka-xfer` 新增 `taps` 字段（点击计数）。以后再遇到「点不动」：`taps` 恒 0 = 触摸没到胶囊；`taps` 在涨而 `state` 不变 = 进了手势回调，是 `OkaXferToggle` 那段的问题。两种故障从此不用猜。
 - selftest 加**锚点守卫**：这次跑自测时发现「胶囊没有任何手势」这个破坏样本居然 PASS。逐层查下去，判据本身是红的（手工删掉那行调用立刻变红），问题在自测的注入机制——`replace(old, new, 1)` 只替换**第一处**匹配，而那条锚点串恰好也是 `Tweak.xm` 里一段根因注释的子串，替换全打在注释上，真实代码原封不动。闸门 PASS 是正确行为，但**样本什么都没测到**——它会报告「未拦住」，而真实场景里闸门拦得住，这比漏报更能把人带偏（本仓库第三次踩「注释被当代码」：v1.1.8 的 `window.location`、v1.6.3 的 hover 闸门、v1.6.12 的诊断日志闸门，这次是它的镜像——**闸门对的时候注入器也会被注释打成假的**）。现在每条样本注入后都要过一道「剥注释后必须真的变了」的校验，锚点落在注释里直接判样本构造失败，同时 ⑪a/⑪b 两个样本的锚点改成带上下文的唯一串。反向验证过：把锚点改回会撞注释的样子，校验立刻报「样本是假的」并 exit 1。
+
+**v1.6.14：修「第一次点胶囊必然提示没找到传输服务」+ 点击反馈动画**——用户装完 v1.6.13 后反馈（原话）：「点击胶囊为什么提示，''没找到传输服务，请在 App 的 WiFi传输页手动开启一次。''手动开启一次后才能正常点击胶囊开启或者关闭了。虽然点击胶囊能开启了，但是能不能有个动画效果，比如胶囊闪一下，让我知道点击胶囊成功了。」
+
+第一件事是**真缺陷**，不是用户不会用：点胶囊走 `OkaXferStart()`，它有两条路——① `OkaXferCallAppToggle()`（经 `OkaXferResolvePage` 找到传输页、过 `OkaXferOutletsReady` 四 outlet 守卫后调 App 自己的 `changeWifiTransferStateAction:`）；② `OkaXferInstanceStart()`（直接对落袋的服务实例发 `startWithOptions:error:`）。**用户从没在 App 的 WiFi 传输页开过传输时，这两条必然同时失败**：屏幕上没有传输页 → 只能造无界面页 → 无界面页的 outlet 是 Swift weak 槽，`MakeHeadlessPage` 的注释写明「页面没上屏时它们是 nil 是正常的」→ 守卫必 NO；而服务实例还从没被创建过，`gServerInstance` 就是 nil。用户「去 App 手动开一次就能用了」= 手动开过之后两条路才都通（传输页上过屏、outlet 连上；实例也落了袋）——**那不是用户该做的补救，是我们的漏洞**。
+
+修法是在 `OkaXferStart` 末尾补第三条兜底：`StartWiFiTransfer(NO)`，即长按菜单从 v1.0 就在用的同一条启动链。选它有三个理由：它内部自己 `FindPage → MakeHeadlessPage`（httpServer 由 `MakeHeadlessPage` 校验、页面塞 `gRetained` 保活，这条路径生产验证了十几个版本）；`fromShortcut=NO` 不弹结果 alert，与胶囊的交互一致；它开头那段「已经开着就别再点」（`existing.length || portLive`）只在**开过之后**才可能为真，而走到这里的定义恰恰是「从没开过」，不存在被误判成「已在运行」而空转。**没有**把 `OkaXferOutletsReady` 从启动分支上摘掉——那个守卫守的是真崩（反汇编 `0x100013e24..e40` 七个 `brk #1`），它真正的适用面是停止分支；摘掉它等于用一个静默失败换一个硬崩。兜底前还留了一道 `LookupClass` 验类：App 换版把传输页类改名时如实返回 NO，让原来那句提示照旧出现，不把「真找不到」粉饰成「已处理」。
+
+第二件事是体验：点胶囊时胶囊自己闪一下（`okaFlashFeedback`：背景 alpha 0.18→0.55 + 缩放 1.06，0.12s 后 0.18s 收回，`UIViewAnimationOptionBeginFromCurrentState` 防连点重入）。开关动作是异步的（App 内部进全局队列、1.5s 后才核验），不闪用户就只知道「点了」、不知道「成没成」，反应是连点。反馈动画只动胶囊自身的 `backgroundColor` / `transform`——`okaApplyState` 每秒被 ticker 调一次，它只改 `_dot.backgroundColor` 与 `_label.text`，两边不碰同一批属性，闪一下就与状态渲染无关（ticker 1s 一拍、动画总长 0.3s，必然重叠，这一点是设计前提不是巧合）。
+
+闸门跟着长了两条判据（`check-navswitch.py` 14 → 16 条，破坏样本 23 → 29 个）：
+
+- `tapFeedback`：点击处理必须真的调 `[self okaFlashFeedback]`；反馈必须是动画（`animateWithDuration`，瞬间赋值不算反馈）；**动画块里不得碰状态渲染的属性**（`_dot` / `_label` / text / `okaApplyState` / xferState）——那是与每秒一次状态渲染抢属性；每个 `animateWithDuration` 都要带 `BeginFromCurrentState`（连点跳回起点会抖）。四个破坏样本逐一精确变红。
+- `startChain`：`OkaXferStart` 必须三条路齐全，且**兜底排在最后**——兜底内部不过 outlet 守卫，排到前面等于每次点开关都先碰一次可能 brk 的分支。两个破坏样本（删兜底 / 兜底提前）。
 
 **v1.6.12 首轮构建为什么全红（两处自己打自己）**：修完挂载逻辑推上去，三个 job 全部 failure，而且**闸门全绿、卡在编译**。两个原因，都不是编译错误：
 
@@ -736,8 +749,8 @@ sh devkit/build.sh arm64  iphoneos-arm    1.2.0   # 传统 rootful
 | `devkit/selftest-noicongate.py` | 上面那个闸门的反证：1 个良性样本 + 7 个破坏注入（函数定义回流 / 调用点回流 / 注入判定回流 / 装态判定回流 / 开关变量回流 / selector 回流 / 偏好键回流）逐个必须 FAIL + 还原后复跑 PASS | CI 的 No-icon gate；本地可跑 |
 | `devkit/check-service-heal.py` | v1.6.7 服务假死自愈：探活必须本地回环 connect 且**不许读 `isRunning`**（恒 YES，探了等于没探）；自愈必须重放 `startWithOptions:error:` 原路（不许只改状态位）；防抖 90s；三个触发面齐备（回前台 / 45s 定时器含 `dispatch_resume` / 启动即挂）；实例与 options 在 `my_startWithOptions` 落袋；`ServiceHeal` 偏好可读；自愈段无 NSLog；声明先于使用 | `build.sh` 内；CI 的 Service heal gate 同代码 |
 | `devkit/selftest-service-heal.py` | 上面那个闸门的反证：10 个破坏样本（每个精确触发一个判据键）+ 1 个良性注释变更。注入锚点按**函数体作用域**替换（v1.6.11 起开关自己也会发一次同样的 start 重放，全文替换会误改开关那一处，把判据摊薄） | CI 的 Service heal gate；本地可跑 |
-| `devkit/check-navswitch.py` | 导航栏 WiFi 传输开关闸门，14 条判据：查类必须用 `FILESBROWSER_CLASS_MANGLED` 且值为 mangled 形式；挂 item 前必须判 `navigationController.topViewController == vc`（**不是判非 nil**——子控制器沿 parent 链也非 nil，v1.6.11 就栽在这里）；必须有「非 item 的回退挂法」且回退助手体里真有 `addSubview`、调用点不在恒假条件里；必须有可查询的自证接口 `OkaXferDiagResponse`（**查定义**而非查调用点）并注册成 `GET /oka-xfer`；非 item 挂法必须有 `viewWillDisappear:` 清理且真注册；调 App 入口前必须过 `OkaXferOutletsReady`（四个 outlet 齐全、守卫在调用之前、`!` 早退真实存在，且每处调用点所在函数在受守卫名单内）；幂等要求「按类识别 → 命中即 return」，B/C 路径还要求清掉不属于本页的胶囊；四状态文案从源码实际赋值里取长度比对；`viewDidLoad` 与 `viewWillAppear:` 两个 selector 都必须真注册；`_activeConnections` 必须直读 ivar 并校验类型编码；`if (!iv)` 必须返回 -1；定时器回调必须有 `if (!gXferControl) return;`；手势必须挂在胶囊自身而非 `_dot` | `build.sh` 内；CI 的 Nav switch gate 同代码 |
-| `devkit/selftest-navswitch.py` | 上面那个闸门的反证：23 个破坏样本，每个都要求**对应判据键精确变红**（只断言"返回 1"会放过「A 误拦 B 的样本、B 从未被验证」的假绿）+ 2 个良性扰动（注释 / 改变量名）证明判据不过严 + 还原复跑 + 磁盘 sha256 前后一致 | CI 的 Nav switch gate；本地可跑 |
+| `devkit/check-navswitch.py` | 导航栏 WiFi 传输开关闸门，16 条判据：查类必须用 `FILESBROWSER_CLASS_MANGLED` 且值为 mangled 形式；挂 item 前必须判 `navigationController.topViewController == vc`（**不是判非 nil**——子控制器沿 parent 链也非 nil，v1.6.11 就栽在这里）；必须有「非 item 的回退挂法」且回退助手体里真有 `addSubview`、调用点不在恒假条件里；必须有可查询的自证接口 `OkaXferDiagResponse`（**查定义**而非查调用点）并注册成 `GET /oka-xfer`；非 item 挂法必须有 `viewWillDisappear:` 清理且真注册；调 App 入口前必须过 `OkaXferOutletsReady`（四个 outlet 齐全、守卫在调用之前、`!` 早退真实存在，且每处调用点所在函数在受守卫名单内）；幂等要求「按类识别 → 命中即 return」，B/C 路径还要求清掉不属于本页的胶囊；四状态文案从源码实际赋值里取长度比对；`viewDidLoad` 与 `viewWillAppear:` 两个 selector 都必须真注册；`_activeConnections` 必须直读 ivar 并校验类型编码；`if (!iv)` 必须返回 -1；定时器回调必须有 `if (!gXferControl) return;`；手势必须挂在胶囊自身而非 `_dot`；**v1.6.14 起**：点击处理必须调 `[self okaFlashFeedback]` 且反馈必须是动画（动画块里不得碰 `_dot` / `_label` / text / `okaApplyState` / xferState 这些状态渲染属性，否则与每秒一次的 ticker 抢属性；每个 `animateWithDuration` 都要带 `BeginFromCurrentState`）；`OkaXferStart` 必须三条启动路齐全且兜底排在最后（删兜底回退 = 首次点击必弹「没找到传输服务」，兜底提前 = 不过守卫先碰可能 brk 的分支） | `build.sh` 内；CI 的 Nav switch gate 同代码 |
+| `devkit/selftest-navswitch.py` | 上面那个闸门的反证：29 个破坏样本，每个都要求**对应判据键精确变红**（只断言"返回 1"会放过「A 误拦 B 的样本、B 从未被验证」的假绿）+ 2 个良性扰动（注释 / 改变量名）证明判据不过严 + 还原复跑 + 磁盘 sha256 前后一致 | CI 的 Nav switch gate；本地可跑 |
 | `devkit/check-nolog.py` | v1.1.3 诊断日志负向闸门，**v1.6.12 重写**：查 `NSLog(` / `os_log` 一族 / `LOG(` 宏三类调用，全部跑在**剥注释后**的源码上，并先对剥注释器自证（自证失败 exit 2，不放行）。原来这段是 `build.sh` 里的裸 `grep 'NSLog'`，两个缺陷：连注释算命中（v1.6.12 首轮 CI 三个 job 全 red 的**直接原因**）、注释从 v1.1.3 起就写着「禁止 NSLog / os_log」却只查 NSLog | `build.sh` 内；CI 的 Diagnostic log gate 同代码 |
 | `devkit/selftest-nolog.py` | 上面那个闸门的反证：5 个良性（注释 / 字符串里提到 `NSLog`、`os_log`、`LOG(` 都不许误报）+ 6 个破坏（真写调用必须红，且**断言报出的行号与命中词**——只判 exit 码的话，剥离器把整段代码剥没了也会"通过"）+ 1 个剥离器退化（把 `strip_comments` 换成恒等函数，必须 exit 2 而不是放行） | CI 的 Diagnostic log gate；本地可跑 |
 | （`build.sh` 4-0c3 段）版本号一致性 | `OKA_BUILD_TAG` 必须等于 `v${VERSION}`，且该串必须真的编进 dylib。设置面板「插件版本」行显示的正是它，README 排错表也让人按它核对装的是哪一版。v1.6.12 首轮就是漏改这一行，产物里仍是 `v1.6.11`——功能是新的、版本号是旧的，比不显示更误导人 | `build.sh` 内（无独立脚本，因为它要读 `$VERSION`） |
@@ -880,13 +893,15 @@ v1.1.3 起插件**不输出任何系统日志**，所以判据一律看功能表
 | 顶部还是很空 / 上传任务框还是占地方 | `body.oka-compact` 没加上，或注入的 CSS 被缓存了 | 控制台看 `document.body.classList.contains('oka-compact')`；为真但样式没变就强刷（Ctrl+F5）。任务面板的折叠由 `setTasksExpanded(false)` 控制，若上传后明细直接展开，检查 `startUpload()` 里那行是否被删；也可直接点头部「展开 / 收起」验证切换是否可用 |
 | 页面源码里出现两次 `OKA-WIFI-INJECTED` | 幂等标记失效（类方法 + 实例方法双 hook 都注入了） | 正常情况下 `OkaAugmentVariables` 会在第二次命中时直接返回原 variables。若重复，检查 `rangeOfString:@"OKA-WIFI-INJECTED"` 是否被改掉 |
 | 拖入文件夹后只剩顶层文件、子目录丢了 | `create` 用 `withIntermediateDirectories:NO`，父目录不存在时整条链会失败 | 任务面板会显示每个目录的失败原因。代码已按深度升序逐级创建并对「目录已存在」做 `list` 反查；若仍失败，把任务面板的失败明细发来 |
-| 导航栏上没有那颗 WiFi 开关胶囊 | 页面不是文件列表页（在 WiFi 传输页 / 设置页时按设计不挂）；或装的是 v1.6.10 及更早（该功能 v1.6.11 才有）；**或装的是 v1.6.11——那一版的守卫判据写错了，见下一行** | 先回到「我的本地文件」那一页（导航栏左侧是三条横线的那页）再看。仍在 → 打开 App 设置面板核对「插件版本」行必须是 `v1.6.13`；旧实例残留时重装并重启 App |
+| 导航栏上没有那颗 WiFi 开关胶囊 | 页面不是文件列表页（在 WiFi 传输页 / 设置页时按设计不挂）；或装的是 v1.6.10 及更早（该功能 v1.6.11 才有）；**或装的是 v1.6.11——那一版的守卫判据写错了，见下一行** | 先回到「我的本地文件」那一页（导航栏左侧是三条横线的那页）再看。仍在 → 打开 App 设置面板核对「插件版本」行必须是 `v1.6.14`；旧实例残留时重装并重启 App |
 | **v1.6.11 装完开关完全没出现**（不崩溃、不报错、什么都没有） | `OkaInstallXferSwitch` 的守卫是 `if (!vc.navigationController) return;`。子控制器读 `navigationController` 同样返回非 nil（它会沿 `parentViewController` 往上找），于是守卫放行，item 被塞进一份**永远不会被渲染**的 `navigationItem` —— 导航栏只读 `topViewController` 的 item | 这是 v1.6.11 的已知缺陷，v1.6.12 已修：判据改为 `nav.topViewController == vc`，并补了「挂 navigationBar 本体」「挂 vc.view」两条回退。**验证方法**：连上 WiFi 传输后打开 `http://<地址>/oka-xfer`，看 `route` 字段——`A-navitem` / `B-navbar` / `C-view` 哪个生效一目了然；`calls: 0` 说明 hook 根本没跑 |
-| 开关胶囊点了没反应（能看状态、就是点不开） | **v1.6.12 及更早的手势 target 是局部变量**：为了「让构造函数干净一点」单独造了个 `OkaXferTapTarget` 承载体，而 UIKit 的约定是控件**不保留** target（识别器只有弱引用），承载体出函数即释放 → 点击时目标已死，**不崩、不报错、什么都不发生**（状态显示走 ticker 另一条链路，所以只有「点」是死的） | v1.6.13 已修（target 改为胶囊自身，承载体类整个删掉）。**先用 `taps` 字段区分**：连上 WiFi 传输后打开 `http://<地址>/oka-xfer`，`taps` 一直 0 = 触摸没到胶囊（还是旧版或热区被挡住）；`taps` 在涨而 `state` 不变 = 手势到了、开关逻辑没成。另一种情况是服务实例从未被创建（App 没启动过 WiFi 传输、`gServerInstance` 尚未落袋）：进 WiFi 传输页手动开一次，或长按桌面图标用快捷项，之后开关即可自己开 / 关 |
+| 开关胶囊点了没反应（能看状态、就是点不开） | **v1.6.12 及更早的手势 target 是局部变量**：为了「让构造函数干净一点」单独造了个 `OkaXferTapTarget` 承载体，而 UIKit 的约定是控件**不保留** target（识别器只有弱引用），承载体出函数即释放 → 点击时目标已死，**不崩、不报错、什么都不发生**（状态显示走 ticker 另一条链路，所以只有「点」是死的） | v1.6.13 已修（target 改为胶囊自身，承载体类整个删掉）。**先用 `taps` 字段区分**：连上 WiFi 传输后打开 `http://<地址>/oka-xfer`，`taps` 一直 0 = 触摸没到胶囊（还是旧版或热区被挡住）；`taps` 在涨而 `state` 不变 = 手势到了、开关逻辑没成。若 `taps` 在涨、`state` 不变且**弹「没找到传输服务」**：那是 v1.6.13 及更早的已知缺陷——从没在 App 的 WiFi 传输页开过时启动链两条路全断（详见「功能 6」v1.6.14 小节），v1.6.14 已补第三条兜底，升版即修；兜底前留了验类，App 传输页类真找不到时仍会弹这句 |
+| **第一次点胶囊就提示「没找到传输服务，请在 App 的 WiFi 传输页手动开启一次」**（去 App 手动开一次后胶囊才能正常开关） | v1.6.13 及更早的已知缺陷：从未开过传输时，启动链两条路必然同时失败——屏幕上没有传输页，无界面页的四个 Swift weak outlet 全是 nil、`OkaXferOutletsReady` 必 NO；服务实例也没创建过，`gServerInstance` 为 nil。「手动开一次就能用」只是因为开过之后这两条路才通 | **v1.6.14 已修**：`OkaXferStart` 补第三条兜底（长按菜单同一条启动链 `StartWiFiTransfer(NO)`），从未开过也能直接点开；`OkaXferOutletsReady` 守卫没动（守的是七个 `brk #1` 硬崩），只是启动分支不再被它赌死 |
 | 胶囊显示「已停止」 | 服务对外报在跑但本地回环 connect 失败 = 假死（与功能 5 同一套探活口径），不是显示错误 | 点一下开关（先关后开），或直接依赖 v1.6.7 的自愈（90s 防抖）；若反复出现，多为路由器踢客户端 / Wi-Fi 漫游，考虑固定 IP 或用热点 |
 | 胶囊一直显示「待连接」，但电脑上网页已经打开了 | `_activeConnections` 的计数口径是「已建立的 HTTP 连接」，浏览器请求结束、进入 keep-alive 空闲或页面关闭后会归零；它不等于「有电脑连着」 | 这是**如实反映连接数**，不是 bug（README「功能 6」已写明限度：它是连接数不是传输速率）。传输进行中会跳到「已连接」 |
+| 点了胶囊没有「闪一下」的反馈 | v1.6.14 起点按即播 `okaFlashFeedback`（背景增亮 + 轻微放大 0.3s 收回）。没有即装的是 v1.6.13 及更早 —— 该版本无此动画 | 核对面板「插件版本」行；反馈动画只动胶囊自身背景 / 缩放，不碰状态圆点与文字，不会与每秒一次的状态渲染互相覆盖 |
 | 开关胶囊一闪一闪 / 状态偶尔回跳 | 探活按 2s 节流走后台队列，两次采样之间的瞬时抖动会被如实显示 | 属预期；若持续在「已连接 / 待连接」间跳，说明客户端连接在反复建立又断开，去网页端看 `#alerts` 有无上传失败 |
-| 进出一次选择模式后开关消失 | 只挂 `viewDidLoad` 没挂 `viewWillAppear:`（`build.sh` 的 `bothHooks` 判据就是钉这个） | 确认装的是 v1.6.13 且构建未跳过闸门；跑 `python3 devkit/check-navswitch.py Tweak.xm` 应全绿 |
+| 进出一次选择模式后开关消失 | 只挂 `viewDidLoad` 没挂 `viewWillAppear:`（`build.sh` 的 `bothHooks` 判据就是钉这个） | 确认装的是 v1.6.14 且构建未跳过闸门；跑 `python3 devkit/check-navswitch.py Tweak.xm` 应全绿 |
 | **CI 编译成败都停在「诊断日志负向闸门」，报 `Tweak.xm 仍有诊断日志调用`，但源码里明明没写调用** | 这条判据在 v1.6.12 之前是 `build.sh` 里的裸 `grep -n 'NSLog'`，**连注释一起算命中**。只要在源码里写一句「产物里禁止 NSLog」的说明，整个构建就被自己的文档打停（v1.6.12 首轮 CI 三个 job 全 red 就是这么来的） | v1.6.12 已改为 `devkit/check-nolog.py`：先剥注释再查，并补上注释里早就承诺、实际没查的 `os_log` 一族与 `LOG(` 宏。**自查**：`python3 devkit/check-nolog.py Tweak.xm` 应通过；`python3 devkit/selftest-nolog.py Tweak.xm` 应输出「5 良性 + 6 破坏 + 1 剥离器退化」 |
 | 点开关后 App 直接闪退（无弹窗、无异常） | 绕过了 `OkaXferOutletsReady` 守卫，撞上 App 里七个 `brk #1`（`0x100013e24..e40`）——那是硬崩，`@try` 兜不住 | 跑 `python3 devkit/check-navswitch.py Tweak.xm`：`outletGuard` 变红就是这个原因。守卫必须覆盖 `connectionView` / `qrCodeView` / `startBtn` / `ipAddress` 四个 outlet，且排在调用之前 |
 | 拖放后出现两份上传 / 进度条乱跳 | 捕获阶段的 `stopPropagation` 没挡住 jQuery File Upload 在 `$(document)` 上的 drop handler | 检查是否有其它插件/浏览器扩展改写了 drag/drop；本插件的 `onDrop` 必须同时 `preventDefault()` 与 `stopPropagation()` |
@@ -945,7 +960,7 @@ wifitweak/
 │   ├── check-service-heal.py   # v1.6.7 服务假死自愈闸门（回环探活不读 isRunning / 原路重放 / 防抖 / 三触发面）
 │   ├── selftest-service-heal.py # 上面这个闸门的反证：10 破坏样本 + 1 良性样本
 │   ├── check-navswitch.py      # 导航栏 WiFi 传输开关闸门（挂载类/栈顶判据/回退挂法/自证接口/离开清理/outlet 守卫/幂等/文案等长/双 hook/真实连接数/定时器守卫/热区）
-│   ├── selftest-navswitch.py   # 上面这个闸门的反证：23 破坏样本（精确命中判据键）+ 2 良性扰动
+│   ├── selftest-navswitch.py   # 上面这个闸门的反证：29 破坏样本（精确命中判据键）+ 2 良性扰动
 │   ├── check-nolog.py          # v1.6.12 诊断日志闸门（剥注释后查 NSLog / os_log 一族 / LOG 宏；剥离器先自证）
 │   ├── selftest-nolog.py       # 上面这个闸门的反证：5 良性误报防护 + 6 破坏（断言行号与命中词）+ 1 剥离器退化
 │   ├── check-dylib-fingerprint.py    # v1.6.11 dylib 指纹（mangled 类名 + okaApplyState + 四状态文案，中文按 UTF-16LE 找）

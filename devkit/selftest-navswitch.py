@@ -219,6 +219,87 @@ INJECTIONS = [
      "    [ctl addGestureRecognizer:g];",
      "initWithTarget:ctl action:@selector(okaXferTap:)];\n"
      "    (void)g;"),
+
+    # ⑭a 点击处理不再调反馈助手：定义还在（接口/实现都留着），但没人调
+    #      —— 「写了」不等于「生效了」，与 ③e 同一类失效形状。
+    ("点击处理不调反馈动画",
+     G.K_TAP_FEEDBACK,
+     "    [self okaFlashFeedback];\n"
+     "    OkaXferToggle();",
+     "    OkaXferToggle();"),
+
+    # ⑭b 两段动画一起退化成瞬间赋值：只退化一段时另一段仍在动，
+    #      放行是正确行为（反馈依然是动画）—— 这条样本必须整段换掉，
+    #      否则「未拦住」的结论是样本错了，不是闸门有洞。
+    ("反馈两段一起退化成瞬间赋值",
+     G.K_TAP_FEEDBACK,
+     ("    [UIView animateWithDuration:0.12\n"
+      "                          delay:0\n"
+      "                        options:UIViewAnimationOptionBeginFromCurrentState\n"
+      "                     animations:^{\n"
+      "        self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.55];\n"
+      "        self.transform = CGAffineTransformMakeScale(1.06, 1.06);\n"
+      "    } completion:^(BOOL finished) {\n"
+      "        [UIView animateWithDuration:0.18\n"
+      "                              delay:0\n"
+      "                            options:UIViewAnimationOptionBeginFromCurrentState\n"
+      "                         animations:^{\n"
+      "            self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:kOkaXferBgAlpha];\n"
+      "            self.transform = CGAffineTransformIdentity;\n"
+      "        } completion:nil];\n"
+      "    }];",
+      ),
+     ("    self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.55];\n"
+      "    self.transform = CGAffineTransformMakeScale(1.06, 1.06);\n"
+      "    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.12 * NSEC_PER_SEC)),\n"
+      "                   dispatch_get_main_queue(), ^{\n"
+      "        self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:kOkaXferBgAlpha];\n"
+      "        self.transform = CGAffineTransformIdentity;\n"
+      "    });",
+      )),
+
+    # ⑭c 第一段动画缺 BeginFromCurrentState：连点第二次跳回起点
+    #      锚点带 24 空格缩进（第二段是 28 空格），replace(..., 1) 只会
+    #      打中第一段；把两段都摘掉会让「哪一段缺」这个判据失去精度。
+    ("第一段动画缺 BeginFromCurrentState",
+     G.K_TAP_FEEDBACK,
+     "                        options:UIViewAnimationOptionBeginFromCurrentState\n"
+     "                     animations:^{",
+     "                     animations:^{"),
+
+    # ⑭d 反馈动画去动 _dot：与 ticker 里 okaApplyState 每秒改
+    #       _dot.backgroundColor 抢同一个属性，闪到一半会被覆盖
+    ("反馈动画动了状态渲染的属性（_dot）",
+     G.K_TAP_FEEDBACK,
+     "        self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.55];\n"
+     "        self.transform = CGAffineTransformMakeScale(1.06, 1.06);",
+     "        self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.55];\n"
+     "        _dot.backgroundColor = [UIColor whiteColor];\n"
+     "        self.transform = CGAffineTransformMakeScale(1.06, 1.06);"),
+
+    # ⑮a 兜底整条删掉：回到 v1.6.13 的状态 —— 第一次点胶囊必弹
+    #      「没找到传输服务」，用户必须去 App 手动开一次
+    ("删掉第三条启动兜底",
+     G.K_START_CHAIN,
+     "    if (!LookupClass(PAGE_CLASS_MANGLED, PAGE_CLASS_SWIFT)) return NO;\n"
+     "    StartWiFiTransfer(NO);\n"
+     "    return YES;",
+     "    return NO;"),
+
+    # ⑮b 兜底排到守卫前面：未过 outlet 守卫的路径反而先执行
+    #      两处同时替换（函数体中间夹着根因注释，单处锚点跨不过去）。
+    ("兜底排到了守卫路径前面",
+     G.K_START_CHAIN,
+     ("    if (OkaXferCallAppToggle()) return YES;\n"
+      "    if (OkaXferInstanceStart()) return YES;",
+      "    if (!LookupClass(PAGE_CLASS_MANGLED, PAGE_CLASS_SWIFT)) return NO;\n"
+      "    StartWiFiTransfer(NO);\n"
+      "    return YES;"),
+     ("    StartWiFiTransfer(NO);\n"
+      "    return YES;\n"
+      "    if (OkaXferCallAppToggle()) return YES;\n"
+      "    if (OkaXferInstanceStart()) return YES;",
+      "    return NO;")),
 ]
 
 # 良性扰动：改动不涉及任何被检语义，闸门**必须仍 PASS**。

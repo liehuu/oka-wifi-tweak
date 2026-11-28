@@ -256,7 +256,7 @@ echo "✓ v1.6.7 dylib 自愈链路指纹齐全（回环连接/重放 selector�
 #   @try 兜不住）；文案不等长 → 导航栏左右抖；只挂 viewDidLoad → 进出一次
 #   选择模式开关永久消失。真机上这些都是「用户说没加」或「崩了」，零日志。
 # 判据抽成独立脚本（不写 heredoc，理由同 4a-5）；反证见 selftest-navswitch.py：
-#   23 个破坏样本，每条都必须让**对应判据键精确变红**（只要求"返回 1"会
+#   29 个破坏样本，每条都必须让**对应判据键精确变红**（只要求"返回 1"会
 #   放过「A 判据误拦了 B 的样本、B 其实没被验证」这种假绿）。
 # ★ v1.6.12 修正：v1.6.11 的「导航栈守卫」判据本身是错的 —— 它要求
 #   `if (!vc.navigationController) return;`，而子控制器沿 parent 链也能拿到
@@ -271,7 +271,7 @@ if ! python3 "$ROOT/devkit/selftest-navswitch.py" "$ROOT/Tweak.xm"; then
   echo "✗ 导航栏开关反证未过（良性未过，或有破坏样本没被对应判据拦住）"
   exit 1
 fi
-echo "✓ v1.6.12 导航栏开关：14 条判据 + 23/23 破坏反证通过"
+echo "✓ v1.6.14 导航栏开关：16 条判据 + 29/29 破坏反证通过"
 
 # dylib 侧指纹：开关挂载用的 mangled 类名与状态文案。
 #   mangled 类名必须进产物 —— 用 Blinker.FilesBrowserController 查类会

@@ -16,6 +16,10 @@
   ④ 四个状态文案长度不一 → 胶囊宽度随状态跳动，导航栏左右抖；
   ⑤ 只挂 viewDidLoad 不挂 viewWillAppear: → 用户进出一次选择模式
      （App 会整套重设 leftBarButtonItems）开关就永久消失。
+  ⑥ 点按没有即时反馈 → 开关是异步的（App 内部进全局队列，1.5s 后才
+     核验），用户只知道自己「点了」、不知道「成没成」，反应是连点；
+     反馈动画若与每秒一次的状态渲染抢同一批属性（_dot / _label），
+     闪到一半会被覆盖、状态色留在动画中间值。
 
 ★ 判据纪律（本文件最重要的一节）
   每条判据都必须能失败，且失败要指到「哪个函数、哪一行」。因此：
@@ -45,6 +49,8 @@ K_TICKER_STOP   = "tickerGuarded"    # 定时器在控件消失时早退
 K_POINT_ONLY    = "pointOnly"        # 点击热区是整个胶囊，不是只有圆点
 K_DIAG          = "diagChannel"      # 必须有可查询的挂载自证接口
 K_LEAVE_CLEAN   = "leaveCleanup"     # 非 item 挂法必须在页面离开时摘掉
+K_TAP_FEEDBACK  = "tapFeedback"      # 点按必须有即时反馈，且不得与状态渲染抢属性
+K_START_CHAIN   = "startChain"       # 启动链必须三条路齐全，兜底排在最后
 
 STATES = ["未开启", "待连接", "已连接", "已停止"]
 
@@ -142,6 +148,48 @@ def _enclosing_fn(code: str, pos: int):
                     break
             j += 1
     return best
+
+
+def _method_body(code: str, sig_re: str):
+    r"""ObjC 方法体：按**定义签名**（后面紧跟 {，不是 ; ）定位，括号配平取体。
+
+    与 _fn_body 的分工：_fn_body 认 `名字(` 形态， ObjC 无参方法
+    `- (void)okaXferTap:(id)sender {` 的名字后面是 ` {` 不是 `(`，
+    用 _fn_body 取不到（会误取到后面第一个带括号的函数）。方法定义与
+    @interface 里的声明分行靠 `\{` 区分：声明行以 `;` 结尾，匹配不上。
+    """
+    m = re.search(sig_re, code)
+    if not m:
+        return None
+    i = m.end() - 1
+    depth, j = 0, i
+    while j < len(code):
+        if code[j] == "{":
+            depth += 1
+        elif code[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return code[i:j + 1]
+        j += 1
+    return None
+
+
+def _anim_blocks(body: str):
+    """取出每个 `animations:^{ ... }` 块的内层内容（括号配平，不猜结束位）。"""
+    blocks = []
+    for m in re.finditer(r"animations\s*:\s*\^\{", body):
+        i = m.end() - 1
+        depth, j = 0, i
+        while j < len(body):
+            if body[j] == "{":
+                depth += 1
+            elif body[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    blocks.append(body[i + 1:j])
+                    break
+            j += 1
+    return blocks
 
 
 def check(src: str):
@@ -477,6 +525,79 @@ def check(src: str):
         bad(K_POINT_ONLY,
             "找不到把手势挂到胶囊自身（self / ctl）的调用：热区没落在胶囊上。")
 
+    # ---- ⑭ 点按即时反馈（v1.6.14）--------------------------------------
+    # 用户原话：「能不能有个动画效果，比如胶囊闪一下，让我知道点击胶囊成功了」。
+    # 开关动作是异步的（App 内部进全局队列，1.5s 后才核验），没有即时反馈
+    # 用户就只知道自己「点了」，不知道「成没成」，反应是连点。
+    # 三个条件都要成立，缺一不可：
+    #   ① 点击处理里真的调了反馈助手（只有定义没人调 = 反馈不存在）；
+    #   ② 反馈助手真的是动画（animateWithDuration），不是瞬间赋值 ——
+    #      瞬间赋值同样「看不到过程」，用户照样不知道点没点到；
+    #   ③ 动画块里不碰状态渲染的属性（_dot / _label / text / okaApplyState /
+    #      xferState）—— ticker 每秒调一次 okaApplyState，两边抢同一个属性
+    #      就是「闪到一半被状态渲染覆盖」「状态色留在动画中间值」。
+    # 另：每个 animateWithDuration 的 options 都要有 BeginFromCurrentState，
+    #      否则连点第二次动画跳回起点，快速连点视觉上会抖。
+    tap = _method_body(code, r"-\s*\(void\)\s*okaXferTap\s*:\s*\(id\)\s*sender\s*\{")
+    if tap is None:
+        bad(K_TAP_FEEDBACK, "找不到 -okaXferTap: 的方法体：点击处理没落地。")
+    elif not re.search(r"\[\s*self\s+okaFlashFeedback\s*\]", tap):
+        bad(K_TAP_FEEDBACK,
+            "okaXferTap: 里没有调 [self okaFlashFeedback]：点了没有即时反馈，"
+            "用户只能连点（开关是异步的，1.5s 后才核验，中途没有任何响应）。")
+    flash = _method_body(code, r"-\s*\(void\)\s*okaFlashFeedback\s*\{")
+    if flash is None:
+        bad(K_TAP_FEEDBACK, "找不到 okaFlashFeedback 的方法体：反馈动画没落地。")
+    else:
+        segs = []
+        for m in re.finditer(r"animateWithDuration", flash):
+            k = flash.find(r"animations:^{", m.end())
+            segs.append(flash[m.start():k if k >= 0 else len(flash)])
+        if not segs:
+            bad(K_TAP_FEEDBACK,
+                "okaFlashFeedback 里没有 animateWithDuration：不是动画，是瞬间"
+                "赋值 —— 那仍然是个没有过程的反馈，用户看不出点没点到。")
+        elif any("UIViewAnimationOptionBeginFromCurrentState" not in s for s in segs):
+            bad(K_TAP_FEEDBACK,
+                "有 animateWithDuration 缺 UIViewAnimationOptionBeginFromCurrentState："
+                "连点第二次时动画跳回起点，快速连点会让胶囊视觉抖动。")
+        for blk in _anim_blocks(flash):
+            if re.search(r"_dot|_label|\.text\b|okaApplyState|xferState", blk):
+                bad(K_TAP_FEEDBACK,
+                    "反馈动画的 animations 块里动了状态渲染的属性"
+                    "（_dot / _label / text / okaApplyState / xferState）："
+                    "ticker 每秒调一次 okaApplyState，两边抢同一个属性，"
+                    "闪到一半会被状态渲染覆盖。")
+
+    # ---- ⑮ 启动链三条路齐全，兜底排在最后（v1.6.14）--------------------
+    # 用户实测（v1.6.13 装机后原话）：点胶囊弹「没找到传输服务，请在 App 的
+    # WiFi 传输页手动开启一次」，去 App 里手动开一次之后胶囊才能用。
+    # 根因：从未开过时前两条路必然同时失败（无界面页 weak outlet 为 nil +
+    # 实例未落袋）。修法是补第三条兜底（长按菜单同一条启动链）。
+    # ★ 顺序也是判据：兜底走的是 MakeHeadlessPage 里未过 OkaXferOutletsReady
+    #   的路径，把它排到守卫路径前面 = 每次点开关都先碰一次可能 brk 的分支，
+    #   这是把安全顺序换成「看起来能跑」的顺序，必须拦。
+    start = _fn_body(code, "OkaXferStart")
+    if start is None:
+        bad(K_START_CHAIN, "找不到 OkaXferStart 的函数体：启动逻辑没落地。")
+    else:
+        i_guard = start.find("OkaXferCallAppToggle")
+        i_inst = start.find("OkaXferInstanceStart")
+        i_fb = start.find("StartWiFiTransfer(")
+        if i_guard < 0 or i_inst < 0 or i_fb < 0:
+            bad(K_START_CHAIN,
+                "OkaXferStart 里三条启动路不齐（OkaXferCallAppToggle / "
+                "OkaXferInstanceStart / StartWiFiTransfer 兜底）："
+                "从未在 App 的 WiFi 传输页开过时，缺兜底这条路就必然弹"
+                "「没找到传输服务」，用户必须去 App 手动开一次才能用"
+                "（v1.6.14 修的就是这个）。")
+        elif i_fb < i_inst or i_fb < i_guard:
+            bad(K_START_CHAIN,
+                "兜底（StartWiFiTransfer）排在了守卫路径前面："
+                "兜底内部不做 OkaXferOutletsReady 检查，排到前面等于"
+                "每次点开关都先碰一次可能 brk 的分支。顺序必须是"
+                "守卫 → 实例 → 兜底。")
+
     return fails, notes
 
 
@@ -486,7 +607,7 @@ def main() -> int:
         return 2
     src = open(sys.argv[1], encoding="utf-8", errors="replace").read()
     fails, notes = check(src)
-    total = 14
+    total = 16
     if fails:
         print("✗ 导航栏 WiFi 传输开关（v1.6.11）判据不满足：%s"
               % ",".join(sorted(fails)))

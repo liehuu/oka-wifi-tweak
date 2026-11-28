@@ -111,11 +111,14 @@
 //   v1.6.13：修「胶囊看得见但点不动」—— 手势 target 从局部变量承载体
 //   改为胶囊自身（UIKit 不保留 target，承载体出函数即释放，点击静默失效），
 //   并给 selftest 加锚点守卫 + /oka-xfer 加 taps 自证字段。
+//   v1.6.14：修「第一次点胶囊必然提示没找到传输服务」—— 启动链补第三条
+//   兜底（从未在 App 的 WiFi 传输页开过时，前两条路必然同时失败，见
+//   OkaXferStart 的注释）；并给点按加即时反馈动画（okaFlashFeedback）。
 // ★ 这个值必须与 CI 的 VERSION 一致：设置面板「插件版本」行直接显示它，
 //   README 排错表也让人按它核对装的是哪一版。v1.6.12 首轮就是漏改这一行，
 //   产物里仍是 v1.6.11 —— 功能是新的、版本号是旧的，比不显示更误导人。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.13"
+#define OKA_BUILD_TAG @"v1.6.14"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -2093,6 +2096,9 @@ static NSUInteger gXferTapCount = 0;
 // 不声明会吃 -Wobjc-method-access（build.sh 已关掉该警告，但
 // 「靠关警告让它过」是隐患，正确写法是显式声明）。
 - (void)okaApplyState;
+// 点按反馈：胶囊自己闪一下（v1.6.14）。声明在此与 okaApplyState 同理由：
+// initWithFrame: 与 okaXferTap: 都调它。
+- (void)okaFlashFeedback;
 // ★ 手势的 target 必须是**本胶囊自己**（见下方实现的注释）。
 - (void)okaXferTap:(id)sender;
 @end
@@ -2109,12 +2115,16 @@ static const CGFloat kOkaXferPadR    = 9.0;
 static const CGFloat kOkaXferDot     = 7.0;    // 状态圆点直径
 static const CGFloat kOkaXferGap     = 6.0;    // 圆点与文字间距
 static const CGFloat kOkaXferTextW   = 40.0;   // 三个汉字 @12pt 的固定宽度
+// 胶囊常态背景的白色透明度。initWithFrame: 与 okaFlashFeedback 的动画收尾
+// 共用这一份 —— 写成两个数，日后改一处另一处就会与初始值漂移（闪完回不到
+// 原样，是那种「没人报错、但界面慢慢不对劲」的暗 bug）。
+static const CGFloat kOkaXferBgAlpha = 0.18;
 
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     if (!self) return nil;
 
-    self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.18];
+    self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:kOkaXferBgAlpha];
     self.layer.cornerRadius = kOkaXferH / 2.0;
     self.layer.masksToBounds = YES;
     self.isAccessibilityElement = YES;
@@ -2209,7 +2219,42 @@ static const CGFloat kOkaXferTextW   = 40.0;   // 三个汉字 @12pt 的固定�
 // 于是那个承载体类整个删掉：少一个抽象，少一个能犯错的环节。
 - (void)okaXferTap:(id)sender {
     gXferTapCount++;
+    // ★ v1.6.14：先闪再切状态。用户原话「能不能有个动画效果，比如胶囊闪
+    //   一下，让我知道点击胶囊成功了」。开关动作是异步的（App 内部进全局
+    //   队列，1.5s 后才核验），不闪的话用户点了不知道有没有生效，只会连点。
+    //   反馈必须在 OkaXferToggle **之前**播：启动失败时 toast 会盖掉反馈，
+    //   那一刻恰恰最需要让用户知道「这一下点到了」。
+    [self okaFlashFeedback];
     OkaXferToggle();
+}
+
+// 点击反馈动画：背景增亮 + 轻微放大，再收回原值。
+// ★ v1.6.14：为什么动的是 self 而不是 _dot / _label：
+//   okaApplyState 每秒被 ticker 调一次，它只改 _dot.backgroundColor 与
+//   _label.text（见其实现），不碰胶囊自身的 backgroundColor / transform。
+//   反馈动画若去动 _dot / _label，就会和状态渲染抢同一个属性 —— 闪到一半
+//   被状态渲染覆盖，或者把状态色留在动画中间值上，导航栏跟着抖。
+//   这不是假想的冲突：ticker 是 1s 一拍，动画总长 0.3s，必然重叠。
+// ★ UIViewAnimationOptionBeginFromCurrentState：连点第二次时从当前进度接着
+//   放，不跳回起点，也不会因重入把 transform 停在放大态没收尾。
+// ★ 必须收尾回原值：alpha 回到 initWithFrame: 那份 0.18、缩放回 1。
+//   「闪一下」没收尾 = 胶囊永远大 6%，导航栏布局跟着变形。
+- (void)okaFlashFeedback {
+    [UIView animateWithDuration:0.12
+                          delay:0
+                        options:UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.55];
+        self.transform = CGAffineTransformMakeScale(1.06, 1.06);
+    } completion:^(BOOL finished) {
+        [UIView animateWithDuration:0.18
+                              delay:0
+                            options:UIViewAnimationOptionBeginFromCurrentState
+                         animations:^{
+            self.backgroundColor = [UIColor colorWithWhite:1.0 alpha:kOkaXferBgAlpha];
+            self.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }];
 }
 @end
 
@@ -2408,16 +2453,46 @@ static BOOL OkaXferStop(void) {
 }
 
 // 一键开 / 关。
-// ★ 开为什么也自己走一遍、不复用 StartWiFiTransfer(NO)：
-//   StartWiFiTransfer 开头有一段「已经开着就别再点」的启发式判据 ——
-//   `existing.length || portLive`，其中 existing 读的是页面 ipAddress 里的
-//   文字。用户开过一次再关掉时，那段文字常常还留在页面上（App 不清），
-//   于是启发式判成「已在运行」直接 return，开关点了没反应。
-//   那段判据对长按菜单是对的（避免误中断传输），对我们这个开关是错的：
-//   我们的状态由 gServerRunning + 回环探活给出，比页面文字权威。
+// ★ v1.6.14：补第三条兜底，修「第一次点胶囊必然提示没找到传输服务」。
+//   用户实测（v1.6.13 装机后原话）：点胶囊弹「没找到传输服务，请在 App 的
+//   WiFi 传输页手动开启一次」，去 App 里手动开一次之后，胶囊才能正常开关。
+//   两条路同时失败 = 用户从没在 App 的 WiFi 传输页开过传输：
+//     ① OkaXferCallAppToggle → OkaXferResolvePage：屏幕上没有传输页，
+//        只能造无界面页；无界面页的 outlet 是 Swift weak 槽，
+//        MakeHeadlessPage 的注释写明「页面没上屏时它们是 nil 是正常的」，
+//        于是 OkaXferOutletsReady 必 NO；
+//     ② OkaXferInstanceStart：要 gServerInstance 落袋，从未开过时它就是 nil。
+//   「手动开一次后才能用」= 手动开过之后两条路才都通（传输页上过屏、
+//   outlet 连上；实例也落了袋）。那不是用户该做的补救，是我们的漏洞。
+//
+//   ★ 为什么补第三条，而不是把 OkaXferOutletsReady 从启动分支上摘掉：
+//     该守卫守的是真崩（反汇编 0x100013e24..e40 七个 brk），它真正的适用面
+//     是停止分支（用户「刚点完关闭、页面已离开」的时机可能拿到空 outlet）。
+//     启动分支被它赌死只是副作用 —— 摘掉它等于把启动分支直接暴露在 brk 下，
+//     用一个静默失败换一个硬崩，不换。所以保留守卫、补一条兜底路径。
+//
+//   ★ 为什么兜底选 StartWiFiTransfer(NO)（长按菜单从 v1.0 就在用的启动链）：
+//     · 它内部自己 FindPage → MakeHeadlessPage，httpServer 由
+//       MakeHeadlessPage 校验、页面塞 gRetained 保活，长按路径生产验证多版；
+//     · fromShortcut=NO → 不弹结果 alert，与胶囊的交互一致（弹窗会打断用户）；
+//     · 它开头那段「已经开着就别再点」（existing.length || portLive）只在
+//       **开过之后**才可能为真，而本函数走到这里的定义就是「从没开过」
+//       （开过的话前两条早成功了），不存在被误判成「已在运行」而空转。
+//     · 之后的成败由 OkaXferToggle 里 1.5s 后的核验块把关（gServerRunning /
+//       gServerPort），与另两条路同一套反馈，不新增一套时序。
+//   ★ 这里仍然不调 OkaSelfHealService：它有 90s 防抖 + 「活着就别动」的
+//   探活前置，语义是事后补救；用户点开关要的是「现在就开」（见
+//   OkaXferInstanceStart 上方的同源说明）。
 static BOOL OkaXferStart(void) {
     if (OkaXferCallAppToggle()) return YES;
-    return OkaXferInstanceStart();
+    if (OkaXferInstanceStart()) return YES;
+    // 兜底自己也要能失败：App 的传输页类都查不到（App 换版把类改名了）时，
+    // StartWiFiTransfer 内部只会静默 return。先验类，查不到就如实返回 NO，
+    // 让 OkaXferToggle 里那句提示照旧出现 —— 兜底不是把「真找不到」粉饰成
+    // 「已处理」。注意这句与 MakeHeadlessPage 里的查类是同一个宏，不算重复。
+    if (!LookupClass(PAGE_CLASS_MANGLED, PAGE_CLASS_SWIFT)) return NO;
+    StartWiFiTransfer(NO);
+    return YES;
 }
 
 static void OkaXferToggle(void) {
