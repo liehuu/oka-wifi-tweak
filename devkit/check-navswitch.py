@@ -6,6 +6,12 @@
   「进 App 后状态栏（左侧三条横线右边那块空白）加一个 WiFi 传输开关，
     实时反映当前传输状态（未开启 / 已连接 / 已停止等），点一下能开能关。」
 
+  ⑦ 单次采样不许翻转胶囊（v1.6.15）。用户实测（v1.6.14 装机后原话）：
+  「连接后，胶囊那里会在已连接和待连接或者待连接和已停止之间自动来回
+  切换」。三个根因（_activeConnections 是瞬时值 / 自己的探活回环 connect
+  可能自计数 / 单次探活失败即判已停止）各对应一条子判据，缺一条那种
+  跳变就会回来。
+
 这个控件的失效形态全是**静默**的，所以必须有闸门：
   ① 挂在错误的控制器上 → 界面上什么都不出现，无报错（用户只会说「没加」）；
   ② 不判 navigationController 就塞 item → 页面不在导航栈时 item 是孤儿，
@@ -51,6 +57,7 @@ K_DIAG          = "diagChannel"      # 必须有可查询的挂载自证接口
 K_LEAVE_CLEAN   = "leaveCleanup"     # 非 item 挂法必须在页面离开时摘掉
 K_TAP_FEEDBACK  = "tapFeedback"      # 点按必须有即时反馈，且不得与状态渲染抢属性
 K_START_CHAIN   = "startChain"       # 启动链必须三条路齐全，兜底排在最后
+K_STATE_HYSTE   = "stateHysteresis"  # 状态显示必须有滞回，单次采样不许翻转胶囊
 
 STATES = ["未开启", "待连接", "已连接", "已停止"]
 
@@ -190,6 +197,31 @@ def _anim_blocks(body: str):
                     break
             j += 1
     return blocks
+
+
+def _static_fn_spans(code: str):
+    r"""所有 static C 函数定义的 (名字, 体起, 体终) 列表。
+
+    为什么不能拿 _enclosing_fn 答「写入点落在哪个函数里」：它按
+    `名字(...)[^;{]*\{` 匹配，`if (!gServerRunning || ...) {` 这种块级
+    语句也会被当成一层「函数」，写入明明是 OkaXferDisplayState 里的，
+    却会报成「在 if 里」—— 既不是可执行名称，也指不到行。
+    块级语句不是 `^static` 定义，用体区间包含来判，天然排除。
+    """
+    spans = []
+    for m in re.finditer(
+            r"(?m)^static\s+[\w \*]+?\b([A-Za-z_]\w*)\s*\([^;{]*\)\s*\{", code):
+        depth, j = 0, m.end() - 1
+        while j < len(code):
+            if code[j] == "{":
+                depth += 1
+            elif code[j] == "}":
+                depth -= 1
+                if depth == 0:
+                    spans.append((m.group(1), m.end() - 1, j))
+                    break
+            j += 1
+    return spans
 
 
 def check(src: str):
@@ -598,6 +630,151 @@ def check(src: str):
                 "每次点开关都先碰一次可能 brk 的分支。顺序必须是"
                 "守卫 → 实例 → 兜底。")
 
+    # ---- ⑯ 状态滞回：任何单一一次采样都不许翻转胶囊（v1.6.15）----------
+    # 用户实测：「连接后，胶囊那里会在已连接和待连接或者待连接和已停止
+    # 之间自动来回切换」。三个根因各一条子判据，缺一条那种跳变就回来：
+    #   H1 _activeConnections 是瞬时值，keep-alive 空档的单帧采样就跳
+    #      → 已连接必须带 latch 宽限；
+    #   H2 自己的探活回环 connect 可能把计数瞬时抬到 1（本地没有
+    #      GCDWebServer 二进制可反汇编证实，设计必须对两种行为都成立）
+    #      → latch 时间戳只许在**不探活**的快路径刷新；
+    #   H3 单次回环 connect 失败（繁忙 / 0.5s 超时）就画已停止
+    #      → 连续失败计满阈值才判已停止。
+    # ★ 每条子判据都定位到函数体与顺序，不是「标识符存在」—— latch
+    #   函数写着而刷新点放在探活路径里，正是 H2 本身。
+    disp = _fn_body(code, "OkaXferDisplayState")
+    if disp is None:
+        bad(K_STATE_HYSTE,
+            "找不到 OkaXferDisplayState：胶囊每秒刷新还在用瞬时口径，"
+            "连接数空档的单帧采样就会把状态打回待连接（H1，用户实测的"
+            "「已连接/待连接之间来回切换」）。")
+    else:
+        # ⑯-1 显示口径必须真的走 latch（不是写了个 latch 函数却绕开它）
+        if not re.search(r"OkaXferConnState\s*\(\s*n\s*,\s*YES\s*\)", disp):
+            bad(K_STATE_HYSTE,
+                "OkaXferDisplayState 的连接态没有走 OkaXferConnState(n, YES)："
+                "latch 函数存在却被绕开（退回 n>0 瞬时判定），H1 的跳变"
+                "原样存在。")
+        # ⑯-2 权威状态（未开启/已停止）必须清空滞回状态，且清在返回之前
+        #      —— 服务没跑还带着上次的 latch，下次开起来会先显示一会儿
+        #      假的「已连接」。
+        i_auth = disp.find("gServerPort == 0")
+        i_clear_c = disp.find("gXferConnSeenAt = 0.0")
+        i_clear_f = disp.find("gXferProbeFails = 0")
+        i_ret = disp.find("return gXferEverOn")
+        if i_auth < 0 or i_clear_c < 0 or i_clear_f < 0:
+            bad(K_STATE_HYSTE,
+                "OkaXferDisplayState 的权威分支（服务没跑）没有清空滞回状态"
+                "（gXferConnSeenAt / gXferProbeFails）：下次真开起来会带着"
+                "上次的 latch 账，先显示一会儿假的「已连接」。")
+        elif not (i_auth < i_clear_c < i_ret and i_auth < i_clear_f < i_ret):
+            bad(K_STATE_HYSTE,
+                "滞回状态的清空没有发生在权威分支返回之前：顺序错了等于"
+                "没清，服务没跑时 latch 仍然有效。")
+
+    # ⑯-3 latch 时间戳的**写入点**必须唯一，且只在不探活的快路径
+    #      （OkaXferDisplayState）。多一处写入 = 探活路径的回环 connect
+    #      自己抬计数也能刷新 latch（H2），用户明明断开半天仍显示已连接。
+    #      ★ 判「每个写入点落在哪个 static 函数体里」，不是「全文出现
+    #        几次」—— 纯计数分不清声明与赋值，也说不出多出来的写入在哪。
+    fn_spans = _static_fn_spans(code)
+    writes_outside = []
+    for m in re.finditer(r"gXferConnSeenAt\s*=", code):
+        head = code[max(0, m.start() - 80):m.start()]
+        if re.search(r"static\s+NSTimeInterval\s*$", head):
+            continue          # 声明行（static NSTimeInterval gXferConnSeenAt = 0.0;）
+        owners = [name for name, s, e in fn_spans if s < m.start() < e]
+        if owners != ["OkaXferDisplayState"]:
+            writes_outside.append(owners[0] if owners else "（文件作用域）")
+    if writes_outside:
+        bad(K_STATE_HYSTE,
+            "gXferConnSeenAt 的写入点不止 OkaXferDisplayState 一处"
+            "（还在 %s）：探活路径的回环 connect 自己会抬 _activeConnections，"
+            "它看到的 n>0 不是用户的连接；让它刷新 latch，用户断开半天"
+            "胶囊仍显示已连接（H2）。" % "、".join(sorted(set(writes_outside))))
+
+    ref = _fn_body(code, "OkaXferRefreshAsync")
+    if ref is None:
+        bad(K_STATE_HYSTE, "找不到 OkaXferRefreshAsync 的函数体：状态刷新逻辑没落地。")
+    else:
+        # ⑯-4 快路径必须走滞回口径，不许退回瞬时口径
+        if "OkaXferDisplayState(" not in ref:
+            bad(K_STATE_HYSTE,
+                "OkaXferRefreshAsync 的快路径没有走 OkaXferDisplayState()："
+                "每秒刷新用的是瞬时口径，keep-alive 空档的单帧采样就会"
+                "把「已连接」打回「待连接」（H1）。")
+        if re.search(r"OkaXferStateNow\s*\(\s*NO\s*\)", ref):
+            bad(K_STATE_HYSTE,
+                "OkaXferRefreshAsync 里还在用 OkaXferStateNow(NO) 做快路径："
+                "那是权威/瞬时口径，没有 latch，H1 的跳变原样存在"
+                "（权威口径只该留给 OkaXferToggle 的开关决策与诊断）。")
+        # ⑯-5 探活失败：必须先计数、比阈值，才允许画已停止
+        inc = re.search(r"\+\+\s*gXferProbeFails|gXferProbeFails\s*\+\+", ref)
+        i_inc = inc.start() if inc else -1
+        i_max = ref.find("kOkaXferProbeFailsMax")
+        m_stop = re.search(r"xferState\s*=\s*OkaXferStateStopped", ref)
+        i_stop = m_stop.start() if m_stop else -1
+        if not inc:
+            bad(K_STATE_HYSTE,
+                "探活失败路径没有 ++gXferProbeFails 计数：单次回环 connect"
+                "失败就会画「已停止」，下次成功又画回来 —— 就是用户看到的"
+                "「待连接/已停止之间自动来回切换」（H3）。")
+        elif i_max < 0:
+            bad(K_STATE_HYSTE,
+                "探活失败路径没有与 kOkaXferProbeFailsMax 比较：计数写了"
+                "却不用，等于没有阈值，任何一次失败都可能翻转状态（H3）。")
+        elif i_stop < 0 or not (i_inc < i_stop and i_max < i_stop):
+            bad(K_STATE_HYSTE,
+                "OkaXferStateStopped 的赋值发生在计数/阈值比较之前："
+                "先把状态画成已停止再判断失败几次，顺序反了等于没滞回（H3）。")
+        # 探活成功：失败计数必须清零，否则真实重启后计数会带着旧账。
+        # 定位 else 分支：先取 if (!alive) { ... } 整块，再找紧跟的 else。
+        alive_branch = ""
+        m_if = re.search(r"if\s*\(\s*!?\s*alive\s*\)\s*\{", ref)
+        if m_if:
+            i = m_if.end() - 1
+            depth, j = 0, i
+            close_at = -1
+            while j < len(ref):
+                if ref[j] == "{":
+                    depth += 1
+                elif ref[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        close_at = j
+                        break
+                j += 1
+            if close_at >= 0:
+                m_else = re.search(r"\}\s*else\s*\{", ref[close_at:])
+                if m_else:
+                    i2 = close_at + m_else.end() - 1
+                    depth, j2 = 0, i2
+                    while j2 < len(ref):
+                        if ref[j2] == "{":
+                            depth += 1
+                        elif ref[j2] == "}":
+                            depth -= 1
+                            if depth == 0:
+                                alive_branch = ref[i2 + 1:j2]
+                                break
+                        j2 += 1
+        if not alive_branch:
+            bad(K_STATE_HYSTE,
+                "找不到探活失败的 else（alive）分支：无法确认成功路径的"
+                "清零与 latch 口径，H3/H1 无从验证。")
+        else:
+            if not re.search(r"gXferProbeFails\s*=\s*0", alive_branch):
+                bad(K_STATE_HYSTE,
+                    "探活成功路径没有把 gXferProbeFails 清零：服务真实恢复后"
+                    "失败计数带着旧账，第一次偶发超时就又判已停止（H3）。")
+            if not re.search(
+                    r"OkaXferConnState\s*\(\s*OkaXferActiveConnections\s*\(\s*\)\s*,"
+                    r"\s*YES\s*\)", ref):
+                bad(K_STATE_HYSTE,
+                    "探活成功路径没有用 OkaXferConnState(..., YES) 读连接数："
+                    "退回瞬时判定的话，探活一拍与 ticker 一拍会互相打脸，"
+                    "同样是「已连接/待连接之间来回切换」（H1）。")
+
     return fails, notes
 
 
@@ -607,7 +784,7 @@ def main() -> int:
         return 2
     src = open(sys.argv[1], encoding="utf-8", errors="replace").read()
     fails, notes = check(src)
-    total = 16
+    total = 17
     if fails:
         print("✗ 导航栏 WiFi 传输开关（v1.6.11）判据不满足：%s"
               % ",".join(sorted(fails)))

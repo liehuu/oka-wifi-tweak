@@ -114,11 +114,16 @@
 //   v1.6.14：修「第一次点胶囊必然提示没找到传输服务」—— 启动链补第三条
 //   兜底（从未在 App 的 WiFi 传输页开过时，前两条路必然同时失败，见
 //   OkaXferStart 的注释）；并给点按加即时反馈动画（okaFlashFeedback）。
+//   v1.6.15：修「连接后胶囊在已连接/待连接（或待连接/已停止）之间自动
+//   来回切换」—— 显示口径引入滞回：已连接带宽限 latch（keep-alive 空档
+//   采样不再翻转）、连续探活失败计满才判已停止（单次回环超时不再误判）、
+//   latch 时间戳只在不探活的快路径刷新（探活回环 connect 可能自计数），
+//   见 OkaXferConnState / OkaXferDisplayState 处的 H1/H2/H3 注释。
 // ★ 这个值必须与 CI 的 VERSION 一致：设置面板「插件版本」行直接显示它，
 //   README 排错表也让人按它核对装的是哪一版。v1.6.12 首轮就是漏改这一行，
 //   产物里仍是 v1.6.11 —— 功能是新的、版本号是旧的，比不显示更误导人。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.14"
+#define OKA_BUILD_TAG @"v1.6.15"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -2290,6 +2295,52 @@ static NSInteger OkaXferStateNow(BOOL probePort) {
     return OkaXferStateWaiting;
 }
 
+// ★ v1.6.15：连接数与探活的滞回（hysteresis）—— 修「连接后胶囊在
+//   已连接/待连接（或待连接/已停止）之间自动来回切换」。三个候选根因
+//   都已定位，修法对三者同时成立：
+//     H1 连接数的瞬时性：_activeConnections 是瞬时值，浏览器 keep-alive
+//        空闲关一条、刷新重建一条，任一采样撞上空档就跳。→ 已连接要
+//        latch：见到一次连接，宽限期内 n==0 仍显示已连接。
+//     H2 探活自计数：我们自己每 2s 的回环 connect 可能把 _activeConnections
+//        瞬时抬到 1（本地没有 GCDWebServer 二进制可反汇编证实，设计必须
+//        对两种行为都成立）。→ 刷新 latch 只许发生在**不做探活**的快路径，
+//        探活完成路径永不许写 latch。
+//     H3 探活误判：单次回环 connect 失败（繁忙 / accept 队列满 / 0.5s
+//        超时）就把状态画成已停止，下次成功又画回来。→ 连续失败计满
+//        kOkaXferProbeFailsMax 次才判已停止。
+//   一句话：任何单一一次采样都不许翻转胶囊状态。
+static const NSTimeInterval kOkaXferConnGrace = 25.0;   // 已连接 latch 宽限（秒）
+static const NSInteger kOkaXferProbeFailsMax = 2;       // 连续探活失败几次才判已停止
+static NSTimeInterval gXferConnSeenAt = 0.0;   // 最近一次看到连接的时刻（latch）
+static NSInteger gXferProbeFails = 0;          // 连续探活失败计数
+
+// 连接数 → 显示状态。allowLatch = YES 时允许在宽限期内把 n==0 显示成
+// 已连接；**写 latch 时间戳只发生在 OkaXferDisplayState**（防 H2：
+// 探活路径的回环 connect 自己会抬计数，它看到的 n>0 不是用户的连接）。
+static NSInteger OkaXferConnState(NSInteger n, BOOL allowLatch) {
+    if (n > 0) return OkaXferStateConnected;
+    if (allowLatch && gXferConnSeenAt > 0.0) {
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now - gXferConnSeenAt < kOkaXferConnGrace) return OkaXferStateConnected;
+    }
+    return OkaXferStateWaiting;
+}
+
+// 胶囊每秒刷新的显示口径：权威状态（未开启 / 已停止）即时返回并清空
+// 滞回状态（服务没跑就不该带着上次的 latch 账）；连接态才走 latch。
+// OkaXferToggle 的开关决策仍走权威口径 OkaXferStateNow —— 那里要的是
+// 「现在到底开没开」，不是「屏上别抖」，两件事不能混。
+static NSInteger OkaXferDisplayState(void) {
+    if (!gServerRunning || gServerPort == 0) {
+        gXferConnSeenAt = 0.0;     // 服务没跑：latch 与失败计数一并清零
+        gXferProbeFails = 0;       // 下次真开起来从零开始，不带旧账
+        return gXferEverOn ? OkaXferStateStopped : OkaXferStateOff;
+    }
+    NSInteger n = OkaXferActiveConnections();
+    if (n > 0) gXferConnSeenAt = [NSDate timeIntervalSinceReferenceDate];
+    return OkaXferConnState(n, YES);
+}
+
 // 当前页面上挂着的胶囊（弱引用：页面随时可能被释放）。
 static __weak OkaXferBarControl *gXferControl = nil;
 // 关停时用：最近一次找到的传输页（转弱引用，别把页面钉住）。
@@ -2306,7 +2357,9 @@ static void OkaXferRefreshAsync(void) {
 
     // 先按「不做探活」的便宜口径立刻刷一版：未开启/待连接/已连接
     // 这三个状态不依赖 connect，能第一时间响应点击。
-    NSInteger quick = OkaXferStateNow(NO);
+    // ★ v1.6.15：改走 OkaXferDisplayState() —— 已连接带 latch 宽限，
+    //   keep-alive 空档的单帧采样不再把状态打回待连接（H1）。
+    NSInteger quick = OkaXferDisplayState();
     ctl.xferState = quick;
 
     // 服务没跑就没必要探活（省一次系统调用，也避免无意义唤醒）。
@@ -2326,11 +2379,20 @@ static void OkaXferRefreshAsync(void) {
             OkaXferBarControl *c2 = gXferControl;
             if (!c2) return;
             if (!alive) {
+                // ★ v1.6.15：连续失败计满才判已停止（H3）。单次回环
+                //   connect 超时（繁忙 / accept 队列满）就翻转状态，
+                //   下一次成功又翻回来，就是用户看到的
+                //   「待连接 / 已停止之间自动来回切换」。
+                if (++gXferProbeFails < kOkaXferProbeFailsMax) return;
+                gXferProbeFails = 0;
                 gXferEverOn = YES;
                 c2.xferState = OkaXferStateStopped;
             } else {
-                NSInteger n = OkaXferActiveConnections();
-                c2.xferState = (n > 0) ? OkaXferStateConnected : OkaXferStateWaiting;
+                // 探活成功：失败计数清零。连接数仍走 latch 口径（H1），
+                // 但**不刷新** latch 时间戳 —— 刷新只发生在快路径
+                // （H2：回环 connect 可能自计数）。
+                gXferProbeFails = 0;
+                c2.xferState = OkaXferConnState(OkaXferActiveConnections(), YES);
             }
         });
     });
@@ -3205,6 +3267,16 @@ static id OkaXferDiagResponse(void) {
     [d setObject:[NSNumber numberWithInteger:OkaXferStateNow(NO)] forKey:@"state"];
     [d setObject:[NSNumber numberWithBool:gServerRunning] forKey:@"serverRunning"];
     [d setObject:[NSNumber numberWithInteger:gServerPort] forKey:@"port"];
+
+    // v1.6.15 滞回自证：胶囊显示带 latch 之后，屏上的「已连接」不再等于
+    // 「此刻有连接」。下次再遇到「状态来回切换」，这两个字段负责把
+    // 「根因在显示层」与「根因在宿主」分开：
+    //   conns: _activeConnections 原始值（-1 = ivar 读不到，不是 0 个连接）；
+    //   grace: 距上次见到连接的秒数（负数 = latch 未启用）。
+    [d setObject:[NSNumber numberWithInteger:OkaXferActiveConnections()] forKey:@"conns"];
+    [d setObject:[NSNumber numberWithDouble:(gXferConnSeenAt > 0.0
+              ? [NSDate timeIntervalSinceReferenceDate] - gXferConnSeenAt
+              : -1.0)] forKey:@"grace"];
     [d setObject:(root ? NSStringFromClass([root class]) : @"(nil)") forKey:@"rootVC"];
 
     // 点击自证计数。「胶囊看得见但点不动」这类故障，只靠 ctlAlive /

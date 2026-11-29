@@ -300,11 +300,58 @@ INJECTIONS = [
       "    if (OkaXferCallAppToggle()) return YES;\n"
       "    if (OkaXferInstanceStart()) return YES;",
       "    return NO;")),
+
+    # ⑯a 快路径退回瞬时口径：每秒刷新不再走滞回，keep-alive 空档的
+    #      单帧采样就把「已连接」打回「待连接」（H1）。
+    ("快路径退回瞬时口径 OkaXferStateNow(NO)",
+     G.K_STATE_HYSTE,
+     "    NSInteger quick = OkaXferDisplayState();",
+     "    NSInteger quick = OkaXferStateNow(NO);"),
+
+    # ⑯b 阈值退化成 1：计数还在、比较还在，但每次都翻转 —— 单次探活
+    #      失败即判已停止，下次成功又画回来（H3，用户实测的
+    #      「待连接/已停止之间自动来回切换」）。常量换成字面量 1，
+    #      不是删掉整行：删行会让「计数缺失」先红，掩盖阈值判据本身。
+    ("探活失败阈值退化成 1（单次失败即判已停止）",
+     G.K_STATE_HYSTE,
+     "                if (++gXferProbeFails < kOkaXferProbeFailsMax) return;",
+     "                if (++gXferProbeFails < 1) return;"),
+
+    # ⑯c latch 写入点挪进探活路径：探活的回环 connect 自己会抬计数，
+    #      它刷新 latch = 用户明明断开半天仍显示已连接（H2）。
+    ("探活路径也刷新 latch 时间戳",
+     G.K_STATE_HYSTE,
+     "                gXferProbeFails = 0;\n"
+     "                c2.xferState = OkaXferConnState(OkaXferActiveConnections(), YES);",
+     "                gXferProbeFails = 0;\n"
+     "                if (OkaXferActiveConnections() > 0) gXferConnSeenAt = [NSDate timeIntervalSinceReferenceDate];\n"
+     "                c2.xferState = OkaXferConnState(OkaXferActiveConnections(), YES);"),
+
+    # ⑯d 显示口径绕开 latch：OkaXferDisplayState 里退回 n>0 瞬时判定。
+    #      latch 函数还在、探活 streak 还在，唯独真正画状态那条路不走它
+    #      —— 「写了滞回却没接上」比没写更难发现（H1）。
+    ("显示口径绕开 latch（退回 n>0 瞬时判定）",
+     G.K_STATE_HYSTE,
+     "    return OkaXferConnState(n, YES);",
+     "    return (n > 0) ? OkaXferStateConnected : OkaXferStateWaiting;"),
+
+    # ⑯e 权威分支不清滞回状态：服务没跑还带着上次的 latch，下次开起来
+    #      先显示一会儿假的「已连接」。
+    ("权威分支不清空滞回状态",
+     G.K_STATE_HYSTE,
+     "        gXferConnSeenAt = 0.0;     // 服务没跑：latch 与失败计数一并清零\n"
+     "        gXferProbeFails = 0;       // 下次真开起来从零开始，不带旧账\n",
+     ""),
 ]
 
 # 良性扰动：改动不涉及任何被检语义，闸门**必须仍 PASS**。
 # 防的是「判据过严，把正常改动当违规」——那种闸门会被人绕开或关掉。
 BENIGN_EDITS = [
+    # 滞回参数调整不算回归：宽限从 25s 调到 30s 是规格内的数值选择，
+    # 判据管的是「有没有 latch / 阈值比较 / 写入口唯一」，不管数值。
+    ("调大已连接 latch 宽限",
+     "static const NSTimeInterval kOkaXferConnGrace = 25.0;",
+     "static const NSTimeInterval kOkaXferConnGrace = 30.0;"),
     ("加一条无关注释",
      "static NSInteger OkaXferStateNow(BOOL probePort) {",
      "// 这里的注释不影响任何判据\nstatic NSInteger OkaXferStateNow(BOOL probePort) {"),
