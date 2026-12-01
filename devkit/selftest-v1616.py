@@ -89,6 +89,19 @@ INJECTIONS = [
     ("解压：keep 命中后续期丢失", "arc", ARC.K_EXT_RENEW,
      "                gOkaKeep[k] = @(now + kOkaKeepTTL);\n",
      ''),
+    # ---- v1.6.17 点文件入口（真机实测缺口） ----
+    # 漏注册点压缩包总入口：用户点 ipa/zip 照旧直解压直删（v1.6.16 实测形态）
+    ("解压：漏注册 handleArchiveAction:", "arc", ARC.K_EXT_HOOKS,
+     'NSSelectorFromString(@"handleArchiveAction:"),',
+     'NSSelectorFromString(@"handleWrongArchiveAction:"),'),
+    # archive 钩不补快照：弹窗拿不到文件名、keep-set 拿不到路径
+    ("解压：archive 钩不补 prominentFile 快照", "arc", ARC.K_EXT_PROMINENT,
+     "    if (gEnableArchivePrompt) OkaSnapshotProminentFile(self);\n",
+     ''),
+    # 快照读了不存在的 ivar：点文件这条路 keep-set 依然空
+    ("解压：快照 ivar 名写错", "arc", ARC.K_EXT_PROMINENT,
+     'OkaReadIvar(self, "prominentFile")',
+     'OkaReadIvar(self, "currentFile")'),
 ]
 
 # 良性扰动：不许误报
@@ -99,6 +112,8 @@ BENIGN = [
      "// 说明：音频拦截只拦激活，不拦截停用（setActive:NO 放行）。\n"),
     ("良性：改一个无关局部变量名",
      "    NSString *localTmpName = path.lastPathComponent;"),
+    ("良性：加一条提到归档入口的注释",
+     "// 说明：handleArchiveAction: 是点压缩包的总入口，确认后才解压。"),
 ]
 
 

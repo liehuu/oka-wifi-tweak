@@ -133,11 +133,18 @@
 //        原文件路径放进 keep-set，300s 内所有删除通道（NSFileManager
 //        removeItem*、libc unlink/unlinkat）对拦下该路径一律假装成功。
 //        用户显式删除（handleDeleteAction:/fileDeleteAction:）优先，撤保护。
+//   v1.6.17：修 v1.6.16 的真机实测缺口——「点 ipa / zip 文件」走的不是
+//     更多菜单里的解压项，而是 -[FBC handleArchiveAction:]（点文件行的
+//     归档总入口），v1.6.16 没 hook 它，于是点压缩包照旧直解压、照旧删
+//     原件（keep-set 里没有路径，删除三通道无奇可拦）。本版补上该钩，
+//     并用 ivar prominentFile（点文件行时 App 写的当前文件，offset 16）
+//     做快照——原来只快照 currentFileWithMoreAction（更多菜单 ivar），
+//     这条路根本没有它。
 // ★ 这个值必须与 CI 的 VERSION 一致：设置面板「插件版本」行直接显示它，
 //   README 排错表也让人按它核对装的是哪一版。v1.6.12 首轮就是漏改这一行，
 //   产物里仍是 v1.6.11 —— 功能是新的、版本号是旧的，比不显示更误导人。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.16"
+#define OKA_BUILD_TAG @"v1.6.17"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -3423,7 +3430,7 @@ static BOOL my_avSetCategoryMode(id self, SEL _cmd, NSString *cat,
 }
 
 // ===========================================================================
-//  六、v1.6.16 用户增强二：解压先问 + 保留原文件
+//  六、v1.6.16 起用户增强二：解压先问 + 保留原文件（v1.6.17 补点文件入口）
 // ===========================================================================
 // 【入口】（1.7.5 arm64 静态分析，非猜测）
 //   FilesBrowserController 的"更多"菜单三连（都在 ObjC 分类 Blinker3 里，
@@ -3433,8 +3440,17 @@ static BOOL my_avSetCategoryMode(id self, SEL _cmd, NSString *cat,
 //     -[FBC handleExtractionAction:toDir:]  v32@0:8@16@24 —— 真正干活的工人
 //   FilesPathSelectionCordinator（选完目录后的动作）：
 //     -[FSC fileExtractToAction:]           v24@0:8@16
-//   原文件身份：FBC 的 ivar currentFileWithMoreAction（ivars 表第 66 项里
-//   实测存在），打开"更多"菜单时（beginToShowMoreViewOptionsAction）快照。
+//   **点文件行 / 点 ipa·zip 的总入口**（v1.6.17 补，真机实测出来的）：
+//     -[FBC handleArchiveAction:]           v24@0:8@16
+//   原文件身份：FBC 的两个 ivar（都在 __objc_const 的 66 项 ivars 表里
+//   实测存在）：
+//     · currentFileWithMoreAction（offset 24）——更多菜单打开时的快照，
+//       在 beginToShowMoreViewOptionsAction 里钩存；
+//     · prominentFile（offset 16）——**点文件行时 App 写的当前文件**，
+//       在 handleArchiveAction: / 各解压钩命中时当场补读。
+//   v1.6.16 只快照了前者，结果「点压缩包」这条路（根本不经过更多菜单）
+//   拿不到路径：没弹窗、keep-set 空、原文件照删——用户真机反馈的正是
+//   这个形态，所以 v1.6.17 补钩子 + 补 ivar，两件事都不可少。
 //
 // 【为什么必须拦"删除"而不能只改开关】
 //   BNArchive 解压成功后按 Swift 侧 NSUserDefaults unlinkOnSuccess 直接把
@@ -3627,6 +3643,27 @@ static void my_showMoreOptions(id self, SEL _cmd) {
     orig_showMoreOptions(self, _cmd);
     NSString *p = OkaPathFromFileObject(OkaReadIvar(self, "currentFileWithMoreAction"));
     if (p.length) gOkaMoreFilePath = p;
+}
+
+// 点文件行的当前文件快照（v1.6.17）。ivar prominentFile 在
+// FilesBrowserController 的 ivars 表 offset 16 处实测存在：点文件行时
+// App 自己写的「当前文件」。更多菜单那条路（currentFileWithMoreAction）
+// 不经过它，所以两条路各快照各的，互补而不是替代。
+static void OkaSnapshotProminentFile(id self) {
+    NSString *p = OkaPathFromFileObject(OkaReadIvar(self, "prominentFile"));
+    if (p.length) gOkaMoreFilePath = p;
+}
+
+// 点 ipa / zip 等压缩包的总入口（v1.6.17 补）。用户实测：点压缩包既没有
+// 弹窗、原文件也被删——根因是 v1.6.16 只 hook 了更多菜单的三个解压项，
+// 点文件行走的是这个 action，四条删除通道因此一个路径都没拦到。
+// 现在：先补快照（拿路径），再走与其他四入口相同的确认逻辑。
+static void (*orig_archive)(id, SEL, id);
+static void my_archive(id self, SEL _cmd, id sender) {
+    if (gEnableArchivePrompt) OkaSnapshotProminentFile(self);
+    if (!gEnableArchivePrompt) { orig_archive(self, _cmd, sender); return; }
+    OkaMaybeConfirmExtract((UIViewController *)self,
+                           ^{ orig_archive(self, _cmd, sender); });
 }
 
 // 「解压到当前目录」
@@ -4108,6 +4145,13 @@ static void OkaWiFiInit(void) {
                                    "-[FilesBrowserController beginToShowMoreViewOptionsAction]");
 
                 if (gEnableArchivePrompt) {
+                    // 点压缩包的总入口（v1.6.17 补；v1.6.16 漏了它，用户
+                    // 点 ipa/zip 直解压直删就是这条路没被拦）
+                    HookInstanceMethod(fbc16,
+                                       NSSelectorFromString(@"handleArchiveAction:"),
+                                       (IMP)my_archive, (void **)&orig_archive,
+                                       "-[FilesBrowserController handleArchiveAction:]");
+
                     HookInstanceMethod(fbc16,
                                        NSSelectorFromString(@"handleExtractHereAction:"),
                                        (IMP)my_extractHere, (void **)&orig_extractHere,

@@ -11,7 +11,7 @@
 | 5 | 服务假死自愈（v1.6.7） | 开着 WiFi 传输放着不管，监听 socket 可能被系统回收而「假死」：实例 `isRunning` 仍报 YES、宿主显示「已连接」，但电脑网页打不开。v1.6.7 起每 45s 用**本地回环 connect 实测**端口（不读恒 YES 的 `isRunning`），回前台时也顺手探一次；确认死了就自动重放一次「关开」（同一条 hook 路，suspend=NO / 密码头 / 端口 fallback 全量补齐），90s 内不重复。可用 `ServiceHeal` 偏好关掉 |
 | 6 | 导航栏 WiFi 传输开关（v1.6.11 起，v1.6.12 修复挂载，v1.6.13 修复点击无响应，v1.6.14 修复首次点击 + 点击反馈动画，v1.6.15 修复连接后状态来回跳） | 文件列表页导航栏、左侧三条横线（侧边栏图标）右边的空白区加一颗胶囊开关，实时显示传输状态（**未开启 / 待连接 / 已连接 / 已停止**），点一下即开、再点即关。状态取自 GCDWebServer 的真实运行态与活跃连接数（`_activeConnections`），不是猜的；显示侧带滞回（单次采样不翻转）。详见「功能 6」节 |
 | 7 | 不再抢占音频会话（v1.6.16） | 进 App 不再打断其它 App 正在播放的音频。钩在 `AVAudioSession` 方法层：`setActive:YES` 直接假装成功（不真正激活），`setCategory:` 的 Playback / SoloAmbient / PlayAndRecord 一律改写为 Ambient（尊重静音键、不抢会话）。宿主自己要发声的场景可用 `AllowHostAudio=YES` 放行。详见「功能 7」节 |
-| 8 | 点压缩包先问「是否解压」，解压保留原件（v1.6.16） | 点压缩包 / ipa 不再默默自动解压：先弹确认框，取消即什么都不做；确认后解压且**原文件保留**（拦 App 的删原件动作，假装删除成功）。用户显式删除不受影响。`ArchivePrompt` / `KeepArchive` 可关。详见「功能 8」节 |
+| 8 | 点压缩包先问「是否解压」，解压保留原件（v1.6.16，v1.6.17 补点文件总入口） | 点压缩包 / ipa 不再默默自动解压：先弹确认框，取消即什么都不做；确认后解压且**原文件保留**（拦 App 的删原件动作，假装删除成功）。用户显式删除不受影响。`ArchivePrompt` / `KeepArchive` 可关。详见「功能 8」节 |
 
 > **v1.1.9：下载慢/被拦的真正根因已清除，并新增「最后修改时间」列。**
 >
@@ -432,13 +432,30 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 
 **局限（如实）**：宿主自己要播声音的场景（App 自带播放器 / 视频页）用的正是被拦的 `setActive:YES`，拦截后它们也可能不响。遇到就把 `AllowHostAudio` 设 YES（默认 NO = 拦）。另外 `UIBackgroundModes: audio` 是 App 自己的声明，本插件不动它——只是不再跟着激活会话。`BlockAudio` 设 `false` 可整体关掉本功能（回到「跟着宿主抢会话」的原版行为）；`AllowHostAudio` 设 `YES` 则只放行宿主自己的音频需求。
 
-### 功能 8 —— 点压缩包先问「是否解压」，解压后保留原件（v1.6.16）
+### 功能 8 —— 点压缩包先问「是否解压」，解压后保留原件（v1.6.16，v1.6.17 补点文件总入口）
 
 用户反馈（原话）：「还有像压缩文件，ipa文件等，我点击时，他就会自动解压，我不需要，因为一般它解压了就把我原文件删了。给我个是否解压的提示即可，而且解压了也不要删除我的原文件」。
 
-**解压入口（四个，全部经反汇编实证）**：`-[Blinker3 handleExtractHereAction:]`（解压到当前目录）、`-[Blinker3 handleExtractToAction:]`（解压到…）、`-[Blinker3 handleExtractionAction:toDir:]`，以及文件选择器的 FSC `-[_TtC7Blinker28FilesPathSelectionCordinator fileExtractToAction:]`。`Blinker3` 是 ObjC 分类，方法运行期并入 `_TtC7Blinker22FilesBrowserController` 类表。原文件身份 = ivar `currentFileWithMoreAction`（打开「更多」菜单时的快照），从「更多」菜单展开钩 `beginToShowMoreViewOptionsAction` 无条件读档（iOS 15 class_ro 布局：ivars 字段在偏移 48、带 3 位 tag），快照值经 `OkaPathFromFileObject` 归一（支持 NSString / NSURL / path 选择器）。
+**解压入口（五个，全部经反汇编实证；类型编码来自 `__objc_methtype` 直读，不是猜的）**：
 
-**确认弹窗**：四个入口命中后先弹 `UIAlertController`（标题 = 文件名，消息 = 「解压后保留原文件」），两个动作：**解压** / **取消**。取消即什么都不做，原文件原地不动。
+| 入口 | 类型编码 | 场景 |
+|---|---|---|
+| `-[FBC handleArchiveAction:]` | `v24@0:8@16` | **点 ipa / zip 文件的总入口**（v1.6.17 补，见下） |
+| `-[FBC handleExtractHereAction:]` | `v24@0:8@16` | 更多菜单「解压到当前目录」 |
+| `-[FBC handleExtractToAction:]` | `v24@0:8@16` | 更多菜单「解压到…」（先选目录） |
+| `-[FBC handleExtractionAction:toDir:]` | `v32@0:8@16@24` | 真正干活的工人方法 |
+| `-[FSC fileExtractToAction:]` | `v24@0:8@16` | 目录选择器选完后的动作 |
+
+`Blinker3` 是 ObjC 分类，方法运行期并入 `_TtC7Blinker22FilesBrowserController` 类表；FSC = `FilesPathSelectionCordinator`。
+
+**原文件身份 = 两个 ivar 互补快照**（FBC 的 ivars 表共 66 项，两个都在）：
+
+- `currentFileWithMoreAction`（offset 24）：更多菜单打开时的快照，由 `beginToShowMoreViewOptionsAction` 钩无条件读档；
+- **`prominentFile`（offset 16）：点文件行时 App 自己写的当前文件**，由 `handleArchiveAction:` 及各解压钩命中时当场补读（`OkaSnapshotProminentFile`）。
+
+**v1.6.16 的真机教训（v1.6.17 修复的原因）**：v1.6.16 只快照了第一个 ivar、只 hook 了后四个入口。用户实测「点 ipa / zip 直接解压、原文件被删、没有任何提示」——根因是**点文件行走的是 `handleArchiveAction:`，这条路根本不经过更多菜单**：既没弹窗（钩子没挂它），keep-set 也是空的（`currentFileWithMoreAction` 从不更新），删除三通道无路径可拦。两个判据盲点各有归属：hook 清单漏了一个真实入口（闸门 X1 已从「四入口」扩到「五入口」），快照源漏了一个 ivar（新增闸门 X9 `extProminent` 钉 `OkaSnapshotProminentFile` 必须读 `prominentFile`）。快照值统一经 `OkaPathFromFileObject` 归一（支持 NSString / NSURL / path 选择器；iOS 15 class_ro 布局：ivars 字段在偏移 48、带 3 位 tag）。
+
+**确认弹窗**：五个入口命中后先弹 `UIAlertController`（标题 = 文件名，消息 = 「解压后保留原文件」），两个动作：**解压** / **取消**。取消即什么都不做，原文件原地不动。
 
 **原文件保住（两层防线）**：
 
@@ -451,7 +468,7 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 
 **为什么拦「删除通道」而不是业务方法**：App 的删除走 Swift，`unlinkOnSuccess` 是 `NSUserDefaults` extension（ObjC hook 不可达）。这带来一个**如实局限**：keep 期内（300s）对 keep-set 内路径的任何删除都会被拦，包括别的流程（例如「移动到别处后清理源」）——这正是保留原文件的目的；TTL 到点后 keep 自动过期，文件恢复正常删除语义。另有 120s 宽限：解压过程中用户没有再次交互时，宽限内到达的删除放行（否则解压自己的中间文件也会被拦死）。
 
-**开关**：`ArchivePrompt`（默认 YES）关掉后四个入口直接走原版（恢复「点开就解压」的旧行为）；`KeepArchive`（默认 YES）关掉后不再拦删除通道（恢复「解压即删原文件」）。
+**开关**：`ArchivePrompt`（默认 YES）关掉后五个入口直接走原版（恢复「点开就解压」的旧行为）；`KeepArchive`（默认 YES）关掉后不再拦删除通道（恢复「解压即删原文件」）。
 
 **自证字段**（`GET /oka-xfer`）：`extPrompt`（确认框弹了几次）/ `extOK` / `extCancel` / `extNoPath`（拿到入口但读不到原文件路径的次数，此时如实放行）/ `keepHits`（keep-set 拦下删除几次）/ `keepLive`（当前 keep-set 内条目数）/ `extOn` / `keepOn`。判据：解压后原文件没保住 → `keepHits` 没随解压增长；点开还是自动解压 → `extPrompt` 恒 0 = 钩子没生效。
 
@@ -751,7 +768,8 @@ sh devkit/build.sh arm64  iphoneos-arm    1.2.0   # 传统 rootful
 3. **`-fobjc-exceptions` 与 `<dispatch/dispatch.h>`。** Theos 有 `prefix.pch`
    兜底，`xcrun clang` 单文件直接编没有，`@try/@catch` 与 `dispatch_after` 会报错。
 
-3.5. **结构体成员名是判据级事实，凭印象写必炸（v1.6.16）。** `OkaFrameDesc`
+3.6. **闸门清单比现实短，就是漏掉真实入口（v1.6.17）。** v1.6.16 的解压闸门 X1 只列了「更多菜单」四个入口，全部通过、CI 全绿、本地 13 个破坏样本全中——用户真机一点 ipa 照旧直解压直删。根因是**点文件行**走 `handleArchiveAction:`，这条路从来没出现在任何判据里。教训与 memory 里的老原则同源：**认结构用结构特征，不枚举合法值白名单——清单永远比现实短**。这次从两个方向堵：入口扩到五个（含点文件总入口），快照补 ivar `prominentFile`（点文件行的当前文件只在这里），并给两者各配破坏样本（漏注册 / ivar 名写错都必须变红）。
+4. **结构体成员名是判据级事实，凭印象写必炸（v1.6.16）。** `OkaFrameDesc`
    里写 `info.dli_sbase` 描述 dladdr 帧，本机没有 clang 编不出来，**CI macOS
    runner 首跑三个 job 全红**：`no member named 'dli_sbase' in 'struct dl_info'`。
    `struct dl_info` 的真实成员只有 `dli_fname` / `dli_fbase` / `dli_sname` /
@@ -761,23 +779,23 @@ sh devkit/build.sh arm64  iphoneos-arm    1.2.0   # 传统 rootful
    `dli_saddr` 算符号内偏移，为空退化到 image 基址 `dli_fbase`；并全局 grep
    过 `dli_*` 六处引用确认只剩合法字段。
 
-4. **`DEBIAN/` 绝不能进 `data.tar`。** dpkg 只从 `control.tar` 读控制文件。
+5. **`DEBIAN/` 绝不能进 `data.tar`。** dpkg 只从 `control.tar` 读控制文件。
    若 `data.tar` 里带 `./DEBIAN/postinst`，会解到根目录的 `/DEBIAN`——
    rootless 上 `/` 只读 → 解包失败 → **整个包装不上**。（已由 `mkdeb.sh` 剪枝 + 闸门守住。）
 
-5. **rootless 的 `data.tar` 不能同时出现 `./Library/...` 和 `./var/jb/...`。**
+6. **rootless 的 `data.tar` 不能同时出现 `./Library/...` 和 `./var/jb/...`。**
    原本无条件 `mkdir "$STAGE/Library/..."`，rootless 变体就会多出一整棵空的
    `./Library` 树。空目录也是 tar 成员，不会因为"里面没文件"自动消失；
    rootless 上解它写 `/` → 只读 → 装不上。→ 只建 `$DEST`，并加路径前缀闸门。
 
-6. **tar 必须 `GNU_FORMAT`。** Python 3.8+ `tarfile.open(mode='w')` 默认
+7. **tar 必须 `GNU_FORMAT`。** Python 3.8+ `tarfile.open(mode='w')` 默认
    `PAX_FORMAT`，遇小数秒 mtime 会在**每个成员前**插 `typeflag='x'` 扩展头，
    dpkg 报 `unsupported PAX tar header type 'x'`。→ 锁 `GNU_FORMAT` + mtime 取整。
 
-7. **dylib 必须 755 且带 `LC_CODE_SIGNATURE`。** 644 或无签名的 dylib 会被
+8. **dylib 必须 755 且带 `LC_CODE_SIGNATURE`。** 644 或无签名的 dylib 会被
    ellekit / RootHide 加载器静默跳过，表现是「装了完全没反应」而 dpkg 不报错。
 
-8. **`$CPU，` 在 macOS 上会 `unbound variable`。** 这是 CI run `42346759489`
+9. **`$CPU，` 在 macOS 上会 `unbound variable`。** 这是 CI run `42346759489`
    的真实失败：编译和 codesign 都成功了，卡在 `build.sh` 的一行 `echo`。
 
    ```sh
@@ -793,7 +811,7 @@ sh devkit/build.sh arm64  iphoneos-arm    1.2.0   # 传统 rootful
    **本机 bash 5 / dash 的变量名解析是严格 ASCII，本地跑不出来**，
    只有 macOS 会炸。→ 一律写 `${VAR}`；并加 `devkit/check-shell.py` 静态兜住。
 
-9. **YAML 里不能内嵌带缩进的 Python heredoc。** 曾经把 deb 校验写在
+10. **YAML 里不能内嵌带缩进的 Python heredoc。** 曾经把 deb 校验写在
    `run: |` 的 `<<'PY'` 里，两个要求互斥：
    YAML block scalar 以「第一个非空行的缩进」为基准，内容顶格会让块立即结束
    （`ScannerError`）；而 Python heredoc 体带缩进又必然
@@ -827,8 +845,8 @@ sh devkit/build.sh arm64  iphoneos-arm    1.2.0   # 传统 rootful
 | `devkit/check-dylib-fingerprint.py` | v1.6.11 产物层指纹：dylib 里必须有 mangled 类名、`okaApplyState` selector 与四个状态文案。**中文文案按 UTF-16LE 找**——ObjC 的 `@"未开启"` 在 Mach-O 里就是 UTF-16LE，用 `grep -a 未开启`（UTF-8 字节）必然找不到；而 macOS 自带 BSD grep 没有 `-P` 不能按字节匹配。要求 `okaApplyState` 存在是为了排除「文案写进死数组、没人渲染」 | `build.sh` 内 |
 | `devkit/selftest-dylib-fingerprint.py` | 上面那个指纹判据的反证，用构造的假 dylib（不需要 iOS SDK）：2 良性（UTF-16LE / UTF-8 两种编码）+ 6 破坏（缺一个文案 / 近形字替换 / 缺 selector / 缺 mangled 名 / 空文件 / 文件不存在），每个破坏样本的失败理由必须各不相同 | CI 的 Nav switch gate；本地可跑 |
 | `devkit/check-v1616-audio.py` | v1.6.16 音频拦截闸门，5 条判据：四个 `AVAudioSession` 钩必须真注册（`setActive:` / `setActive:withOptions:` / `setCategory:` / `setCategory:mode:`）且注册前 `dlopen` AVFAudio、注册**不得**包在 `if (gEnableBlockAudio)` 里（gate 会让钩子在「恰好关着」时消失，下一次打开即失效）；`setActive:YES` 必须 `return YES` 假装成功、且原实现仍在放行分支被调用（拦死了放行就是死代码）；放行判据必须读 `AllowHostAudio`；Playback / SoloAmbient / PlayAndRecord 必须在两个 setCategory 钩的函数体里被改写为 `Ambient`；两个偏好键必须读进全局。反证见 `selftest-v1616.py` | `build.sh` 4-0e 段，随 Build 步骤执行（无同名独立 CI step，Build 绿即判据全跑过） |
-| `devkit/check-v1616-archive.py` | v1.6.16 解压确认 + 原件保留闸门，8 条判据：四个解压入口必须真注册且按**结构判据**认类（`my_extractHere` / `my_fscExtractTo` 的类变量必须回溯到 `FILESBROWSER_CLASS_MANGLED` / `_TtC7Blinker28FilesPathSelectionCordinator`，不是裸 `find` 字符串）；必须有确认弹窗（`UIAlertController` + 「解压」action + `Cancel` 样式）；`OkaKeepAdd(path)` 必须**先于** `if (p) p();`（放进 keep-set 再放行解压，顺序反了会漏保）；删除三通道必须齐（NSFileManager 两个 remove + `dlsym` 取 unlink/unlinkat）且四个函数体都判 `OkaKeepHit`；两个显式删除钩必须先 `OkaKeepRemove` 再走原版（拦用户自己要删 = 插件的 bug）；两个偏好键必须读进全局；`OkaKeepHit` 命中必须写 TTL 续期、宽限放行必须含 `OkaKeepAdd`（续期缺失 = 长链路解压漏保） | `build.sh` 4-0e 段，随 Build 步骤执行 |
-| `devkit/selftest-v1616.py` | 上面两条闸门的反证：13 个破坏样本每个都要求**对应判据键精确变红**（如「拦截返回 NO」「unlink 符号名写错」「解压挂到错误的控制器上」「keep 续期删掉」），+ 3 个良性扰动不误报 + 磁盘 sha256 前后一致。实测 13/13 精确命中 | CI 的 v1.6.16 gate；本地可跑 |
+| `devkit/check-v1616-archive.py` | v1.6.16 起解压确认 + 原件保留闸门，9 条判据：**五入口**（v1.6.17 加点文件总入口 `handleArchiveAction:`）必须真注册且按**结构判据**认类（`my_archive` / `my_extractHere` / `my_fscExtractTo` 的类变量必须回溯到 `FILESBROWSER_CLASS_MANGLED` / `_TtC7Blinker28FilesPathSelectionCordinator`，不是裸 `find` 字符串）；必须有确认弹窗（`UIAlertController` + 「解压」action + `Cancel` 样式）；`OkaKeepAdd(path)` 必须**先于** `if (p) p();`（放进 keep-set 再放行解压，顺序反了会漏保）；删除三通道必须齐（NSFileManager 两个 remove + `dlsym` 取 unlink/unlinkat）且四个函数体都判 `OkaKeepHit`；两个显式删除钩必须先 `OkaKeepRemove` 再走原版（拦用户自己要删 = 插件的 bug）；两个偏好键必须读进全局；`OkaKeepHit` 命中必须写 TTL 续期、宽限放行必须含 `OkaKeepAdd`（续期缺失 = 长链路解压漏保）；**v1.6.17 起 X9 `extProminent`**：`my_archive` 必须调 `OkaSnapshotProminentFile`、后者必须读 ivar `prominentFile`（点文件行的当前文件只在这里，漏了 = 弹了也白弹） | `build.sh` 4-0e 段，随 Build 步骤执行 |
+| `devkit/selftest-v1616.py` | 上面两条闸门的反证：16 个破坏样本每个都要求**对应判据键精确变红**（如「拦截返回 NO」「unlink 符号名写错」「解压挂到错误的控制器上」「keep 续期删掉」「漏注册 handleArchiveAction:」「快照 ivar 名写错」），+ 4 个良性扰动不误报 + 磁盘 sha256 前后一致。实测 16/16 精确命中 | CI 的 v1.6.17 gate（随 Build）；本地可跑 |
 | `devkit/check-keepalive.py` + `selftest-keepalive.py` | v1.6.16 起外置的**音频保活负向闸门**（v1.6.0 起产物已无保活链，防回流）：只盯四个保活专属指纹——`AVAudioPlayer` / `setNumberOfLoops:` / `setVolume:` / `Happy Dreams.mp3`。**不**把 `AVAudioSession` 类名列入禁用（功能 7 拦音频必须引用它，v1.6.16 之前那版笼统清单会误杀新功能——假 FAIL 比漏报更能把人带偏）。反证：干净放过 + 4 指纹逐个变红 + AVAudioSession 类名按新口径放过 | `build.sh` dylib 产出后段，随 Build 步骤执行 |
 | `node --check web/oka-wifi.js` | 用真实 JS 解析器验语法（不是正则数括号）；runner 缺 node 时**明确报错**，不静默跳过 | CI 的 Web assets gate；本地可跑 |（不是正则数括号）；runner 缺 node 时**明确报错**，不静默跳过 | CI 的 Web assets gate |
 
@@ -967,14 +985,14 @@ v1.1.3 起插件**不输出任何系统日志**，所以判据一律看功能表
 | 顶部还是很空 / 上传任务框还是占地方 | `body.oka-compact` 没加上，或注入的 CSS 被缓存了 | 控制台看 `document.body.classList.contains('oka-compact')`；为真但样式没变就强刷（Ctrl+F5）。任务面板的折叠由 `setTasksExpanded(false)` 控制，若上传后明细直接展开，检查 `startUpload()` 里那行是否被删；也可直接点头部「展开 / 收起」验证切换是否可用 |
 | 页面源码里出现两次 `OKA-WIFI-INJECTED` | 幂等标记失效（类方法 + 实例方法双 hook 都注入了） | 正常情况下 `OkaAugmentVariables` 会在第二次命中时直接返回原 variables。若重复，检查 `rangeOfString:@"OKA-WIFI-INJECTED"` 是否被改掉 |
 | 拖入文件夹后只剩顶层文件、子目录丢了 | `create` 用 `withIntermediateDirectories:NO`，父目录不存在时整条链会失败 | 任务面板会显示每个目录的失败原因。代码已按深度升序逐级创建并对「目录已存在」做 `list` 反查；若仍失败，把任务面板的失败明细发来 |
-| 导航栏上没有那颗 WiFi 开关胶囊 | 页面不是文件列表页（在 WiFi 传输页 / 设置页时按设计不挂）；或装的是 v1.6.10 及更早（该功能 v1.6.11 才有）；**或装的是 v1.6.11——那一版的守卫判据写错了，见下一行** | 先回到「我的本地文件」那一页（导航栏左侧是三条横线的那页）再看。仍在 → 打开 App 设置面板核对「插件版本」行必须是 `v1.6.16`；旧实例残留时重装并重启 App |
+| 导航栏上没有那颗 WiFi 开关胶囊 | 页面不是文件列表页（在 WiFi 传输页 / 设置页时按设计不挂）；或装的是 v1.6.10 及更早（该功能 v1.6.11 才有）；**或装的是 v1.6.11——那一版的守卫判据写错了，见下一行** | 先回到「我的本地文件」那一页（导航栏左侧是三条横线的那页）再看。仍在 → 打开 App 设置面板核对「插件版本」行必须是 `v1.6.17`；旧实例残留时重装并重启 App |
 | **v1.6.11 装完开关完全没出现**（不崩溃、不报错、什么都没有） | `OkaInstallXferSwitch` 的守卫是 `if (!vc.navigationController) return;`。子控制器读 `navigationController` 同样返回非 nil（它会沿 `parentViewController` 往上找），于是守卫放行，item 被塞进一份**永远不会被渲染**的 `navigationItem` —— 导航栏只读 `topViewController` 的 item | 这是 v1.6.11 的已知缺陷，v1.6.12 已修：判据改为 `nav.topViewController == vc`，并补了「挂 navigationBar 本体」「挂 vc.view」两条回退。**验证方法**：连上 WiFi 传输后打开 `http://<地址>/oka-xfer`，看 `route` 字段——`A-navitem` / `B-navbar` / `C-view` 哪个生效一目了然；`calls: 0` 说明 hook 根本没跑 |
 | 开关胶囊点了没反应（能看状态、就是点不开） | **v1.6.12 及更早的手势 target 是局部变量**：为了「让构造函数干净一点」单独造了个 `OkaXferTapTarget` 承载体，而 UIKit 的约定是控件**不保留** target（识别器只有弱引用），承载体出函数即释放 → 点击时目标已死，**不崩、不报错、什么都不发生**（状态显示走 ticker 另一条链路，所以只有「点」是死的） | v1.6.13 已修（target 改为胶囊自身，承载体类整个删掉）。**先用 `taps` 字段区分**：连上 WiFi 传输后打开 `http://<地址>/oka-xfer`，`taps` 一直 0 = 触摸没到胶囊（还是旧版或热区被挡住）；`taps` 在涨而 `state` 不变 = 手势到了、开关逻辑没成。若 `taps` 在涨、`state` 不变且**弹「没找到传输服务」**：那是 v1.6.13 及更早的已知缺陷——从没在 App 的 WiFi 传输页开过时启动链两条路全断（详见「功能 6」v1.6.14 小节），v1.6.14 已补第三条兜底，升版即修；兜底前留了验类，App 传输页类真找不到时仍会弹这句 |
 | **第一次点胶囊就提示「没找到传输服务，请在 App 的 WiFi 传输页手动开启一次」**（去 App 手动开一次后胶囊才能正常开关） | v1.6.13 及更早的已知缺陷：从未开过传输时，启动链两条路必然同时失败——屏幕上没有传输页，无界面页的四个 Swift weak outlet 全是 nil、`OkaXferOutletsReady` 必 NO；服务实例也没创建过，`gServerInstance` 为 nil。「手动开一次就能用」只是因为开过之后这两条路才通 | **v1.6.14 已修**：`OkaXferStart` 补第三条兜底（长按菜单同一条启动链 `StartWiFiTransfer(NO)`），从未开过也能直接点开；`OkaXferOutletsReady` 守卫没动（守的是七个 `brk #1` 硬崩），只是启动分支不再被它赌死 |
 | 胶囊显示「已停止」 | 服务对外报在跑但本地回环 connect 失败 = 假死（与功能 5 同一套探活口径），不是显示错误 | 点一下开关（先关后开），或直接依赖 v1.6.7 的自愈（90s 防抖）；若反复出现，多为路由器踢客户端 / Wi-Fi 漫游，考虑固定 IP 或用热点 |
 | 胶囊一直显示「待连接」，但电脑上网页已经打开过 | v1.6.15 起「已连接」带 25s latch 宽限：网页**开着**时会跳到已连接并保持；浏览器关掉 / keep-alive 到期后连接归零，最迟 25s 落回待连接。若网页开着仍恒显待连接：`_activeConnections` 的口径是「已建立的 HTTP 连接」，浏览器请求结束、进入 keep-alive 空闲或页面关闭后会归零，它不等于「有电脑连着」（这是如实反映，README「功能 6」已写明限度） | 已是 v1.6.15 还恒显待连接时，打开 `http://<地址>/oka-xfer` 看 `conns` / `grace` 自证：`conns > 0` 而屏上待连接 = 显示层没接上 latch（对照 `stateHysteresis` 判据）；`conns` 恒 0 = 连接确实不在（浏览器已关 / 从未建立），不是插件的错 |
 | **一进 App，别的 App 放的音乐就停** | 宿主的 `UIBackgroundModes: audio` + 启动链（GAD 广告 SDK / BNAudio）激活了 `AVAudioSession` | v1.6.16 起四个钩子拦在方法层：`setActive:YES` 假装成功不真激活、Playback/SoloAmbient/PlayAndRecord 一律改写为 Ambient。若宿主自己要播的声音也不响了（自带播放器 / 视频页），把 `AllowHostAudio` 设 YES 放行（默认拦）。连上传输后看 `http://<地址>/oka-xfer`：`audBlk` 一直 0 = 钩子没生效 |
-| 点压缩包 / ipa 就默默自动解压，解压完原文件还没了 | 宿主的 `Blinker3` 四个解压入口（`handleExtractHereAction:` / `handleExtractToAction:` / `handleExtractionAction:toDir:` / FSC `fileExtractToAction:`）默认直接解，Swift 侧 `unlinkOnSuccess` 解压即删原件 | v1.6.16 起先弹「是否解压」确认框（取消即什么都不做）；确认后 keep-set 保住原文件，删除三通道（NSFileManager 两个 remove + libc unlink/unlinkat）命中即假装删成功。显式删除文件不受影响（删前先撤 keep）。`ArchivePrompt=false` 恢复旧行为、`KeepArchive=false` 恢复「删原件」。原文件没保住时看 `keepHits` 是否随解压增长 |
+| 点压缩包 / ipa 就默默自动解压，解压完原文件还没了 | 点文件行走宿主的 `-[FBC handleArchiveAction:]`（总入口），更多菜单走 `Blinker3` 四个解压 selector，Swift 侧 `unlinkOnSuccess` 解压即删原件 | v1.6.16 起先弹「是否解压」确认框（取消即什么都不做）；确认后 keep-set 保住原文件，删除三通道（NSFileManager 两个 remove + libc unlink/unlinkat）命中即假装删成功。显式删除文件不受影响（删前先撤 keep）。`ArchivePrompt=false` 恢复旧行为、`KeepArchive=false` 恢复「删原件」。**装的是 v1.6.16 还直解压？** 那一版漏 hook 了点文件总入口（v1.6.17 已修）：核对版本行升到 v1.6.17 后再试。原文件没保住时看 `keepHits` 是否随解压增长 |
 | 点了胶囊没有「闪一下」的反馈 | v1.6.14 起点按即播 `okaFlashFeedback`（背景增亮 + 轻微放大 0.3s 收回）。没有即装的是 v1.6.13 及更早 —— 该版本无此动画 | 核对面板「插件版本」行；反馈动画只动胶囊自身背景 / 缩放，不碰状态圆点与文字，不会与每秒一次的状态渲染互相覆盖 |
 | **连接后胶囊在已连接/待连接（或待连接/已停止）之间自动来回切换** | v1.6.14 及更早用瞬时口径，三个根因：H1 `_activeConnections` 是瞬时值，浏览器 keep-alive 空档的单帧采样就把「已连接」打回「待连接」；H2 自己的探活回环 connect 可能自计数（冒充连接）；H3 单次探活失败即判「已停止」，下次成功又画回来。详见 README「功能 6」第 ⑤ 条 | **v1.6.15 已修**：已连接 25s latch 宽限（H1）+ 连续 2 次探活失败才判已停止（H3）+ latch 时间戳只在快路径刷新（H2）。真实断开最迟 25s 落回待连接、服务器真死最迟约 4s 判已停止——这两件事**不应该**再自动来回。若仍在跳，打开 `http://<地址>/oka-xfer`：`grace` 持续被刷新而 `conns` 恒 0 = 有东西在冒充连接（宿主自身在周期 stop/start 服务），把这俩值记下来反馈，那不是显示层能修的 |
 | 进出一次选择模式后开关消失 | 只挂 `viewDidLoad` 没挂 `viewWillAppear:`（`build.sh` 的 `bothHooks` 判据就是钉这个） | 确认装的是 v1.6.15 且构建未跳过闸门；跑 `python3 devkit/check-navswitch.py Tweak.xm` 应全绿 |
@@ -1080,7 +1098,7 @@ wifitweak/
     <key>ServiceHeal</key>       <true/>   <!-- 功能 5：服务假死自愈（回环探活 + 自动重放，v1.6.7） -->
     <key>BlockAudio</key>        <true/>   <!-- 功能 7：不抢占音频会话（进 App 不停别的 App 的音频，v1.6.16） -->
     <key>AllowHostAudio</key>    <false/>  <!-- 功能 7：放行宿主自己的音频（默认拦；宿主播放器不响时设 YES） -->
-    <key>ArchivePrompt</key>     <true/>   <!-- 功能 8：点压缩包先问是否解压（v1.6.16） -->
+    <key>ArchivePrompt</key>     <true/>   <!-- 功能 8：点压缩包先问是否解压（v1.6.16，v1.6.17 起含点文件总入口） -->
     <key>KeepArchive</key>      <true/>   <!-- 功能 8：解压后保留原文件、拦删除通道（v1.6.16） -->
 </dict>
 ```

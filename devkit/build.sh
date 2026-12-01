@@ -206,7 +206,7 @@ echo "✓ v1.6.4 快捷菜单：关开关主动摘除自己那条 / 保留他人
 # 用户两条原话需求：「不想一进它其他 app 播放的音频就停止」「点压缩包给个
 #   是否解压的提示，解压了也不要删除我的原文件」。两条的失效形态全是静默的
 #   （钩子没挂上 / keep-set 没放路径 / 删除少拦一条通道），判据必须成对：
-#   源码结构 + 破坏反证。反证套件 selftest-v1616.py：13 个破坏样本逐个断言
+#   源码结构 + 破坏反证。反证套件 selftest-v1616.py：16 个破坏样本逐个断言
 #   **目标判据键**变红（不只要求"返回 1"——那样放过误伤与假绿）。
 if ! python3 "$ROOT/devkit/check-v1616-audio.py" "$ROOT/Tweak.xm"; then
   echo "✗ v1.6.16 音频闸门未通过（进 App 仍会抢音频 / 开关是装饰 / 注册被 gate）"
@@ -220,16 +220,17 @@ if ! python3 "$ROOT/devkit/selftest-v1616.py" "$ROOT/Tweak.xm"; then
   echo "✗ v1.6.16 反证未过（良性误报 / 破坏样本没让对应判据变红 / 磁盘文件被改动）"
   exit 1
 fi
-echo "✓ v1.6.16 用户增强：音频四钩+假装成功+Ambient降级+双开关；解压四入口+确认弹窗+keep-set三通道+显式删除撤销（13 破坏反证通过）"
+echo "✓ v1.6.16 用户增强：音频四钩+假装成功+Ambient降级+双开关；解压五入口（含点文件总入口 handleArchiveAction:）+确认弹窗+prominentFile 快照+keep-set三通道+显式删除撤销（16 破坏反证通过）"
 
 # dylib 侧指纹：新功能的 selector / 类名必须进产物。
 # ObjC selector 走 __objc_methname → __cstring，grep -a 可查。
-for sym in "AVAudioSession" "handleExtractHereAction:" "handleExtractionAction:toDir:" \
-           "fileExtractToAction:" "removeItemAtPath:error:" "beginToShowMoreViewOptionsAction"; do
+for sym in "AVAudioSession" "handleArchiveAction:" "handleExtractHereAction:" \
+           "handleExtractionAction:toDir:" "fileExtractToAction:" \
+           "removeItemAtPath:error:" "beginToShowMoreViewOptionsAction"; do
   grep -aq "$sym" "$BUILD/$NAME.dylib" \
     || { echo "✗ dylib 缺 ${sym}（v1.6.16 对应功能会静默失效）"; exit 1; }
 done
-echo "✓ v1.6.16 dylib 指纹齐全（音频类名 / 解压 action / 删除通道 selector）"
+echo "✓ v1.6.16 dylib 指纹齐全（音频类名 / 点文件+解压 action / 删除通道 selector；v1.6.17 起含 handleArchiveAction:）"
 
 # ---------- 4-0b) v1.6.10 桌面动态图标防回流（防呆判据） ----------
 # 正向闸门（check-icon-switch.py / selftest-icon-gate.py）随功能移除
