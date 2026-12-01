@@ -31,11 +31,14 @@ env:
 jobs:
   build:
     name: ${{ matrix.scheme }}
-    runs-on: macos-latest
-    # 整个 job 的硬上限。没有它时，macOS runner 分配不到会一直挂着，
-    # 最后由系统在 15 分钟处统一 cancelled —— 表现为「三个 job 同时开始、
-    # 同时被取消、runner_name 为空、steps=0」，与代码无关，极难分辨
-    # （v1.6.20 实测踩到一次，白等 15 分钟还以为又是编译错）。
+    # 用 macos-14 而不是 macos-latest：v1.6.20 修复轮连续三次（15:22 / 15:52 /
+    # 16:17）都是「三个 job 同时 in_progress、等 13~15 分钟后统一 cancelled、
+    # runner_name 为空、steps=0」——macos-latest 标签的池子当时分配不到。
+    # macos-14 是固定版本标签，池子通常更宽；Xcode 版本由 setup-xcode 步骤
+    # 单独选（latest-stable），所以换 OS 标签不影响工具链正确性。
+    runs-on: macos-14
+    # 整个 job 的硬上限。没有它时，runner 分配不到会一直挂着，
+    # 最后由系统在 15 分钟处统一 cancelled —— 与代码无关，极难分辨。
     # 设 30 分钟：本 workflow 实测全流程约 2 分钟，30 分钟足够暴露真实卡死。
     timeout-minutes: 30
     strategy:
