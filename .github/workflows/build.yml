@@ -32,6 +32,12 @@ jobs:
   build:
     name: ${{ matrix.scheme }}
     runs-on: macos-latest
+    # 整个 job 的硬上限。没有它时，macOS runner 分配不到会一直挂着，
+    # 最后由系统在 15 分钟处统一 cancelled —— 表现为「三个 job 同时开始、
+    # 同时被取消、runner_name 为空、steps=0」，与代码无关，极难分辨
+    # （v1.6.20 实测踩到一次，白等 15 分钟还以为又是编译错）。
+    # 设 30 分钟：本 workflow 实测全流程约 2 分钟，30 分钟足够暴露真实卡死。
+    timeout-minutes: 30
     strategy:
       fail-fast: false     # 一个变体失败不影响其它变体，便于定位
       matrix:
