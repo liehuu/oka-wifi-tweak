@@ -59,6 +59,13 @@ INJECTIONS = [
     ("音频：category 不改写直接放行", "aud", AUD.K_AUD_CATEGORY,
      "        return orig_avSetCategory(self, _cmd, kOkaQuietCategory, err);",
      "        return orig_avSetCategory(self, _cmd, cat, err);"),
+    # v1.6.20 新判据 A6：前向声明缺失（CI 首轮三 job 全红的真实形态）。
+    # 真实错误不是"删掉声明"，而是"没有任何声明在首次使用之前"——
+    # 所以样本把唯一那行前向声明挪到使用点之后，模拟 CI 的调用顺序。
+    ("音频：orig_avSetCategory 前向声明挪到使用之后", "aud", AUD.K_AUD_BLOCK,
+     "typedef BOOL (*AVSetCategory_t)(id, SEL, NSString *, NSError **);\n"
+     "static AVSetCategory_t orig_avSetCategory;   // 定于下方 setCategory 钩之前\n",
+     ""),
     # v1.6.20 新判据：漏挂 setCategory:withOptions:error:
     ("音频：漏挂 setCategory:withOptions:error:", "aud", AUD.K_AUD_CATEGORY,
      '                HookInstanceMethod(av, NSSelectorFromString(@"setCategory:withOptions:error:"),\n'

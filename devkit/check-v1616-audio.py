@@ -196,6 +196,62 @@ def run(code):
                 "音频钩子注册被包在 if (gEnableBlockAudio) 里：关掉再开必须重装才生效"
                 "（v1.6.5 快捷菜单同款教训）。")
 
+    # ---- A6 函数指针的声明顺序（v1.6.20 CI 实测）----
+    # v1.6.20 首轮 CI 三 job 全红在：
+    #   use of undeclared identifier 'orig_avSetCategory'
+    #   call to undeclared function 'orig_avSetCategory' (ISO C99 不支持隐式声明)
+    #   redefinition of 'orig_avSetCategory' as different kind of symbol
+    # 三个错同源：my_avSetActive 在激活前要压类别，引用了定义在它之后的
+    # 函数指针，却没有任何前向声明。本机没有 clang，静态闸门（当时）看不出来。
+    #
+    # 判据（不依赖 `= NULL` 这一种写法 —— 前向声明也可以是不带初始化的
+    # `static T name;`，只找 `= NULL` 会对这种形态彻底失明，实测踩过）：
+    #   取「声明行」= static/extern + 类型 + 名字 + `;` 或 `= ...;`
+    #   取「首次使用行」= 该名字出现在别的语句里（调用 / 取地址 / 判空）
+    #   要求 首次使用行 > 声明行。
+    for name in ("orig_avSetCategory", "orig_avSetActive",
+                 "orig_avSetCategoryMode", "orig_avSetCategoryOpts",
+                 "orig_avSetActiveOpts"):
+        declpat = re.compile(
+            r"^[ \t]*(?:static|extern)[ \t]+[A-Za-z_]\w*[ \t]+%s[ \t]*(?:=[^;]*)?;"
+            % re.escape(name), re.M)
+        decls = [mm.start() for mm in declpat.finditer(code)]
+        uses = [mm.start() for mm in re.finditer(r"\b%s\b" % re.escape(name), code)]
+        if not uses:
+            continue   # 该指针整个没出现：由 A1「没注册」那条报，不重复报
+        if not decls:
+            # 被使用但**没有任何声明** —— 这正是 v1.6.20 首轮 CI 的形态：
+            # my_avSetActive 用了 orig_avSetCategory，而它只在后面才定义。
+            first_use = min(uses)
+            bad(K_AUD_BLOCK,
+                "%s 被使用（第 %d 行）但全文件没有任何 static/extern 声明："
+                "C99 下是「call to undeclared function」+「redefinition as "
+                "different kind of symbol」两条硬错误（v1.6.20 首轮 CI 三 job "
+                "全红就是这个）。必须在首次使用之前补 `static <类型> %s;`。"
+                % (name, code[:first_use].count("\n") + 1, name))
+            continue
+        first_decl = min(decls)
+        # 该名字在声明之外的所有出现
+        uses = []
+        for mm in re.finditer(r"\b%s\b" % re.escape(name), code):
+            if mm.start() in decls:
+                continue
+            if any(d0 <= mm.start() < d0 + 200 and code[d0:mm.start()].count(";") == 0
+                   for d0 in decls):
+                continue   # 落在声明语句自身范围内
+            uses.append(mm.start())
+        if not uses:
+            continue
+        first_use = min(uses)
+        if first_use < first_decl:
+            line = code[:first_use].count("\n") + 1
+            bad(K_AUD_BLOCK,
+                "%s 在第 %d 行就被使用、但声明在第 %d 行之后（或根本没有）："
+                "C99 下是「call to undeclared function」+「redefinition as "
+                "different kind of symbol」两条硬错误（v1.6.20 首轮 CI 三 job "
+                "全红就是这个形态）。必须在首次使用之前补 `static <类型> %s;`。"
+                % (name, line, code[:first_decl].count("\n") + 1, name))
+
     return fails, notes
 
 

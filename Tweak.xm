@@ -3429,6 +3429,16 @@ static BOOL OkaIsLoudCategory(NSString *cat) {
 }
 static NSString *const kOkaQuietCategory = @"AVAudioSessionCategoryAmbient";
 
+// 前向声明：my_avSetActive / my_avSetActiveOpts 要在激活前把类别压成 Ambient，
+// 而 orig_avSetCategory 的定义在它们之后。缺这一行 = CI 上
+// "use of undeclared identifier 'orig_avSetCategory'" +
+// "call to undeclared function"（ISO C99 不支持隐式声明）+ 后面真正的定义被
+// 判成 "redefinition as different kind of symbol" —— 三个错误同源。
+// 本机没有 clang，静态闸门看不出来，只有 CI 能暴露：这是本工程第 3 例
+// 「只有 macOS clang 能判」的缺陷（前两例：dli_sbase、裸 id→void* cast）。
+typedef BOOL (*AVSetCategory_t)(id, SEL, NSString *, NSError **);
+static AVSetCategory_t orig_avSetCategory;   // 定于下方 setCategory 钩之前
+
 typedef BOOL (*AVSetActive_t)(id, SEL, BOOL, NSError **);
 static AVSetActive_t orig_avSetActive = NULL;
 static BOOL my_avSetActive(id self, SEL _cmd, BOOL active, NSError **err) {
@@ -3476,8 +3486,6 @@ static BOOL my_avSetActiveOpts(id self, SEL _cmd, BOOL active,
     return orig_avSetActiveOpts(self, _cmd, active, opts, err);
 }
 
-typedef BOOL (*AVSetCategory_t)(id, SEL, NSString *, NSError **);
-static AVSetCategory_t orig_avSetCategory = NULL;
 static BOOL my_avSetCategory(id self, SEL _cmd, NSString *cat, NSError **err) {
     if (gEnableBlockAudio && !gAllowHostAudio && OkaIsLoudCategory(cat)) {
         dispatch_sync(OkaSyncQueue(), ^{ gAudCatCount++; });
