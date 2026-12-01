@@ -1,6 +1,6 @@
 # Oka WiFi 传输增强（com.oka.wifitweak）
 
-针对 **Oka Files / Blinker 1.7.5**（`com.blinker.documents`）的越狱插件，实现六组功能（功能 4 桌面动态图标 v1.6.10 已移除，编号保留不变；功能 6 为 v1.6.11 新增，v1.6.12 修复其挂载不生效，v1.6.13 修复胶囊点击无响应，v1.6.14 修复首次点击必提示「没找到传输服务」并加点击反馈动画，v1.6.15 修复连接后胶囊状态在已连接/待连接之间来回跳）：
+针对 **Oka Files / Blinker 1.7.5**（`com.blinker.documents`）的越狱插件，实现八组功能（功能 4 桌面动态图标 v1.6.10 已移除，编号保留不变；功能 6 为 v1.6.11 新增，v1.6.12 修复其挂载不生效，v1.6.13 修复胶囊点击无响应，v1.6.14 修复首次点击必提示「没找到传输服务」并加点击反馈动画，v1.6.15 修复连接后胶囊状态在已连接/待连接之间来回跳；**功能 7 / 8 为 v1.6.16 新增的两项通用增强**：不再一进 App 就抢占音频会话（其它 App 的播放不再被打断）、点压缩包 / ipa 时先弹「是否解压」确认且解压后原文件保留）：
 
 | # | 功能 | 效果 |
 |---|---|---|
@@ -10,6 +10,8 @@
 | 4 | 桌面动态图标（v1.6.6 引入，**v1.6.10 已移除**） | 曾实现「WiFi 传输开着时桌面 App 图标自动红染绿、关时回默认原图标」。v1.6.6–v1.6.9.2 六个版本持续修注入链路，真机始终未生效（用户 2026-11-28 最终反馈「没生效」）。v1.6.10 整体移除：dylib 切换链、安装期 helper、共源常量头与全部正向闸门已删，构建改负向闸门防回流；装 / 卸 deb 都会顺手清理旧版可能注入的残留（见「功能 4」节）。**功能 1 / 2 / 3 / 5 不受影响** |
 | 5 | 服务假死自愈（v1.6.7） | 开着 WiFi 传输放着不管，监听 socket 可能被系统回收而「假死」：实例 `isRunning` 仍报 YES、宿主显示「已连接」，但电脑网页打不开。v1.6.7 起每 45s 用**本地回环 connect 实测**端口（不读恒 YES 的 `isRunning`），回前台时也顺手探一次；确认死了就自动重放一次「关开」（同一条 hook 路，suspend=NO / 密码头 / 端口 fallback 全量补齐），90s 内不重复。可用 `ServiceHeal` 偏好关掉 |
 | 6 | 导航栏 WiFi 传输开关（v1.6.11 起，v1.6.12 修复挂载，v1.6.13 修复点击无响应，v1.6.14 修复首次点击 + 点击反馈动画，v1.6.15 修复连接后状态来回跳） | 文件列表页导航栏、左侧三条横线（侧边栏图标）右边的空白区加一颗胶囊开关，实时显示传输状态（**未开启 / 待连接 / 已连接 / 已停止**），点一下即开、再点即关。状态取自 GCDWebServer 的真实运行态与活跃连接数（`_activeConnections`），不是猜的；显示侧带滞回（单次采样不翻转）。详见「功能 6」节 |
+| 7 | 不再抢占音频会话（v1.6.16） | 进 App 不再打断其它 App 正在播放的音频。钩在 `AVAudioSession` 方法层：`setActive:YES` 直接假装成功（不真正激活），`setCategory:` 的 Playback / SoloAmbient / PlayAndRecord 一律改写为 Ambient（尊重静音键、不抢会话）。宿主自己要发声的场景可用 `AllowHostAudio=YES` 放行。详见「功能 7」节 |
+| 8 | 点压缩包先问「是否解压」，解压保留原件（v1.6.16） | 点压缩包 / ipa 不再默默自动解压：先弹确认框，取消即什么都不做；确认后解压且**原文件保留**（拦 App 的删原件动作，假装删除成功）。用户显式删除不受影响。`ArchivePrompt` / `KeepArchive` 可关。详见「功能 8」节 |
 
 > **v1.1.9：下载慢/被拦的真正根因已清除，并新增「最后修改时间」列。**
 >
@@ -274,7 +276,7 @@ _GCDWebServerGetPrimaryIPAddress 硬编码 strcmp(ifa_name,"en0")
    - 先在当前视图层级里 DFS 找现成的 `BNHttpServerPage`；
    - 找不到就 `[[BNHttpServerPage alloc] init]` 造一个**不显示**的实例（`RetainObject` 保活），只校验 `httpServer` 非空（其余 6 个是 Swift `weak` outlet，页面没上屏时必然为 nil，不能拿来当校验条件）；
    - 若服务未运行 → 调 `changeWifiTransferStateAction:` 启动；
-   - 挂**后台保活**（`AVAudioSession` Playback + 循环播放 App 自带的 `Happy Dreams.mp3`，音量 0）——否则切到后台几秒后进程被挂起、端口就断了；
+   - **不再挂后台保活**（产物里已无音频保活链：早期文档提过「`AVAudioSession` Playback + 循环播放 App 自带的 `Happy Dreams.mp3`，音量 0」，现行构建不装载任何这类代码，且有负向闸门 `devkit/check-keepalive.py` 防回流）。如实说明限度：无保活时切后台若进程被系统挂起，端口会断、电脑网页打——回到前台即恢复；开着传输放着不管时的假死由功能 5 自愈兜底；
    - 等 1.5s 读 App 自己写进 `ipAddress.text` 的 URL（`Helper` 是纯 Swift 类，ObjC runtime 反射不到 `uploader`）；读不到再用「本机 IP + 端口」兜底，复制到剪贴板并弹窗显示。
 
 ### 功能 4 —— 桌面动态图标（v1.6.6 引入，**v1.6.10 移除**）
@@ -360,7 +362,7 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 
 真正决定「item 会不会被画」的是 `nav.topViewController == vc`，不是非 nil。所以 v1.6.12 把判据换成这个，并补了 B/C 两条不依赖 `navigationItem` 的挂法：判不成栈顶时仍能让胶囊出现在蓝栏上。
 
-**同时补上了自证通道**：加 `GET /oka-xfer`，返回 `route`（走的是 A/B/C 哪条）、`host`（宿主类名）、`calls`（装挂被调了几次，0 = hook 根本没跑）、`taps`（胶囊被点了几次，0 = 手势没触发）、`ctlAlive` / `ctlInWindow`（胶囊是否还活着、是否真的在视图树上）、`frame`（实际几何）、`hidden` / `alpha`、`state`、`serverRunning`、`port`、`conns`（`_activeConnections` 原始值，-1 = 读不到）与 `grace`（距上次见到连接的秒数，负数 = latch 未启用）。理由是这次的教训：挂错了**没有任何痕迹可查**，用户只能说「没出现」，而本机既没有 clang（无法编译验证）也没有越狱设备（无法真机复现），只能靠静态反汇编推断，推错一次就是一个版本。有了这个接口，下次出问题打开 `http://<地址>/oka-xfer` 就能看到事实，不必再猜。v1.6.15 起 `conns` / `grace` 专治「状态来回跳」：`grace` 为正且持续增大 = 滞回正在按设计兜着瞬时抖动；`conns` 一直在 0 而 `grace` 被反复刷新 = 有东西在冒充连接（探活自计数或宿主自身周期连接），那不再是显示层的问题。
+**同时补上了自证通道**：加 `GET /oka-xfer`，返回 `route`（走的是 A/B/C 哪条）、`host`（宿主类名）、`calls`（装挂被调了几次，0 = hook 根本没跑）、`taps`（胶囊被点了几次，0 = 手势没触发）、`ctlAlive` / `ctlInWindow`（胶囊是否还活着、是否真的在视图树上）、`frame`（实际几何）、`hidden` / `alpha`、`state`、`serverRunning`、`port`、`conns`（`_activeConnections` 原始值，-1 = 读不到）与 `grace`（距上次见到连接的秒数，负数 = latch 未启用）。理由是这次的教训：挂错了**没有任何痕迹可查**，用户只能说「没出现」，而本机既没有 clang（无法编译验证）也没有越狱设备（无法真机复现），只能靠静态反汇编推断，推错一次就是一个版本。有了这个接口，下次出问题打开 `http://<地址>/oka-xfer` 就能看到事实，不必再猜。**v1.6.16 起新增两组自证字段**：音频组 `audBlk`（激活被拦几次）/ `audPass`（放行几次）/ `audCat`（类别被改写几次）/ `audFrame`（/ `audOn` / `audAllow`）——进 App 仍然停掉别的音频时看这里：`audBlk` 一直 0 = 钩子没挂上或宿主走了别的会话路径；解压组 `extPrompt`（确认框弹了几次）/ `extOK` / `extCancel` / `extNoPath`（拿到入口但读不到原文件路径的次数）/ `keepHits`（keep-set 拦下删除几次）/ `keepLive`（当前 keep-set 内条目数）/ `extOn` / `keepOn`）——解压后原文件还在不在，看 `keepHits` 是否随解压增长。v1.6.15 起 `conns` / `grace` 专治「状态来回跳」：`grace` 为正且持续增大 = 滞回正在按设计兜着瞬时抖动；`conns` 一直在 0 而 `grace` 被反复刷新 = 有东西在冒充连接（探活自计数或宿主自身周期连接），那不再是显示层的问题。
 
 **闸门**：`devkit/check-navswitch.py`（17 条判据，全部落在函数体内并检查调用形态与顺序——不写「标识符存在」这类永真判据）+ `devkit/selftest-navswitch.py`（34 个破坏样本，每条都要求**对应判据键精确变红**；只断言「返回 1」会放过「A 判据误拦了 B 的样本、B 其实从未被验证」这种假绿）。另有 3 个良性扰动样本，防判据过严。v1.6.13 起每条样本还要过「剥注释后必须真的变了」的锚点校验（防注入打在注释行上、样本变假）；产物层同向判据在 `build.sh`：dylib 必须含 mangled 类名与四个状态文案。
 
@@ -414,6 +416,44 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 2. **同一条判据承诺了 `os_log` 却从来没查。** 注释从 v1.1.3 起就写着「禁止 NSLog / os_log」，代码只查 `NSLog`。一条不出现的规则就是永远通过的规则——现已补上 `os_log` 一族与 `LOG(` 宏。
 
 顺带修掉一个**真实缺陷**（不是构建问题，是产物问题）：`#define OKA_BUILD_TAG` 忘了从 `v1.6.11` 改成 `v1.6.12`，产物里编进去的仍是旧版本号，而设置面板「插件版本」行显示的正是它。功能是新的、版本号是旧的，比不显示更误导人（按 README 排错表核对版本会得出「没更新」的错误结论）。现已加判据：源码的 `OKA_BUILD_TAG` 必须等于 `v${VERSION}`，且该串必须真的出现在 dylib 里。
+
+### 功能 7 —— 不再抢占音频会话（v1.6.16）
+
+用户反馈（原话）：「我主要是用它传文件，不想一进它，其他app播放的音频就停止」。
+
+**根因（实证，不是猜的）**：App 的 `Info.plist` 带 `UIBackgroundModes: audio`；启动链上 GAD 广告 SDK / BNAudio（EZAudio）会走 `AVAudioSession setCategory:Playback + setActive:YES`。别的 App 的音乐被打断，不是因为接了音箱或蓝牙，就是这个音频会话被激活——iOS 的音频会话是全局抢占式的。
+
+**实现（钩在 ObjC 方法层，最贴近根因、不破坏签名）**：
+
+1. `dlopen("/System/Library/Frameworks/AVFAudio.framework/AVFAudio")` 后取 `AVAudioSession` 类，注册四个实例方法钩，**不做 gate**——App 换版把初始化链挪走时钩子照样挂上，不会「恰好在某个版本上失效」。
+2. `setActive:` 与 `setActive:withOptions:`：`active=YES` 且未开 `AllowHostAudio` 时**不真正激活**，直接 `return YES` 假装成功——调用方拿到成功返回值，不会走重试 / 报警 / 降级分支。
+3. `setCategory:` 与 `setCategory:mode:`：把 `AVAudioSessionCategoryPlayback` / `SoloAmbient` / `PlayAndRecord` 改写为 `Ambient`——Ambient 尊重系统静音键、mix 过后不抢会话，是「还在但安静」的类别。
+4. 计数器只走串行队列 `OkaSyncQueue` 写，诊断读帧也走同一队列（ARC 下跨线程裸读字典有 use-after-free 风险，这是自查出的真缺陷，不是假想）。
+
+**局限（如实）**：宿主自己要播声音的场景（App 自带播放器 / 视频页）用的正是被拦的 `setActive:YES`，拦截后它们也可能不响。遇到就把 `AllowHostAudio` 设 YES（默认 NO = 拦）。另外 `UIBackgroundModes: audio` 是 App 自己的声明，本插件不动它——只是不再跟着激活会话。`BlockAudio` 设 `false` 可整体关掉本功能（回到「跟着宿主抢会话」的原版行为）；`AllowHostAudio` 设 `YES` 则只放行宿主自己的音频需求。
+
+### 功能 8 —— 点压缩包先问「是否解压」，解压后保留原件（v1.6.16）
+
+用户反馈（原话）：「还有像压缩文件，ipa文件等，我点击时，他就会自动解压，我不需要，因为一般它解压了就把我原文件删了。给我个是否解压的提示即可，而且解压了也不要删除我的原文件」。
+
+**解压入口（四个，全部经反汇编实证）**：`-[Blinker3 handleExtractHereAction:]`（解压到当前目录）、`-[Blinker3 handleExtractToAction:]`（解压到…）、`-[Blinker3 handleExtractionAction:toDir:]`，以及文件选择器的 FSC `-[_TtC7Blinker28FilesPathSelectionCordinator fileExtractToAction:]`。`Blinker3` 是 ObjC 分类，方法运行期并入 `_TtC7Blinker22FilesBrowserController` 类表。原文件身份 = ivar `currentFileWithMoreAction`（打开「更多」菜单时的快照），从「更多」菜单展开钩 `beginToShowMoreViewOptionsAction` 无条件读档（iOS 15 class_ro 布局：ivars 字段在偏移 48、带 3 位 tag），快照值经 `OkaPathFromFileObject` 归一（支持 NSString / NSURL / path 选择器）。
+
+**确认弹窗**：四个入口命中后先弹 `UIAlertController`（标题 = 文件名，消息 = 「解压后保留原文件」），两个动作：**解压** / **取消**。取消即什么都不做，原文件原地不动。
+
+**原文件保住（两层防线）**：
+
+1. **keep-set**：确认解压时把原文件路径放进 `gOkaKeep`（`NSMutableDictionary` path→expireAt，TTL 300s，命中续期）。App 删原文件的代码路径无论走哪条，删除三通道都会被 keep-set 拦下并**假装删除成功**（返回 YES / 0），解压流程不会因为「删不掉」而报错或回滚：
+   - `-[NSFileManager removeItemAtPath:error:]` 与 `removeItemAtURL:error:`（Swift `FileManager` 的桥接落点）；
+   - libc `unlink` / `unlinkat`（`dlsym` + `MSHookFunction` 兜底）。
+2. **宽限续期**：解压走「选择目标目录」弹窗时链路可能超过 300s，宽限放行（120s 内再次交互）会再续一次 keep，不会漏保。
+
+用户**显式**删除（`-[Blinker3 handleDeleteAction:]` / FSC `fileDeleteAction:`）先 `OkaKeepRemove` 撤 keep 再走原版——插件不拦用户自己要删的文件。
+
+**为什么拦「删除通道」而不是业务方法**：App 的删除走 Swift，`unlinkOnSuccess` 是 `NSUserDefaults` extension（ObjC hook 不可达）。这带来一个**如实局限**：keep 期内（300s）对 keep-set 内路径的任何删除都会被拦，包括别的流程（例如「移动到别处后清理源」）——这正是保留原文件的目的；TTL 到点后 keep 自动过期，文件恢复正常删除语义。另有 120s 宽限：解压过程中用户没有再次交互时，宽限内到达的删除放行（否则解压自己的中间文件也会被拦死）。
+
+**开关**：`ArchivePrompt`（默认 YES）关掉后四个入口直接走原版（恢复「点开就解压」的旧行为）；`KeepArchive`（默认 YES）关掉后不再拦删除通道（恢复「解压即删原文件」）。
+
+**自证字段**（`GET /oka-xfer`）：`extPrompt`（确认框弹了几次）/ `extOK` / `extCancel` / `extNoPath`（拿到入口但读不到原文件路径的次数，此时如实放行）/ `keepHits`（keep-set 拦下删除几次）/ `keepLive`（当前 keep-set 内条目数）/ `extOn` / `keepOn`。判据：解压后原文件没保住 → `keepHits` 没随解压增长；点开还是自动解压 → `extPrompt` 恒 0 = 钩子没生效。
 
 ### 功能 3 —— 电脑网页端增强（v1.1.1 定型，v1.1.2 ~ v1.2.0 持续增强）
 
@@ -776,7 +816,11 @@ sh devkit/build.sh arm64  iphoneos-arm    1.2.0   # 传统 rootful
 | （`build.sh` 4-0c3 段）版本号一致性 | `OKA_BUILD_TAG` 必须等于 `v${VERSION}`，且该串必须真的编进 dylib。设置面板「插件版本」行显示的正是它，README 排错表也让人按它核对装的是哪一版。v1.6.12 首轮就是漏改这一行，产物里仍是 `v1.6.11`——功能是新的、版本号是旧的，比不显示更误导人 | `build.sh` 内（无独立脚本，因为它要读 `$VERSION`） |
 | `devkit/check-dylib-fingerprint.py` | v1.6.11 产物层指纹：dylib 里必须有 mangled 类名、`okaApplyState` selector 与四个状态文案。**中文文案按 UTF-16LE 找**——ObjC 的 `@"未开启"` 在 Mach-O 里就是 UTF-16LE，用 `grep -a 未开启`（UTF-8 字节）必然找不到；而 macOS 自带 BSD grep 没有 `-P` 不能按字节匹配。要求 `okaApplyState` 存在是为了排除「文案写进死数组、没人渲染」 | `build.sh` 内 |
 | `devkit/selftest-dylib-fingerprint.py` | 上面那个指纹判据的反证，用构造的假 dylib（不需要 iOS SDK）：2 良性（UTF-16LE / UTF-8 两种编码）+ 6 破坏（缺一个文案 / 近形字替换 / 缺 selector / 缺 mangled 名 / 空文件 / 文件不存在），每个破坏样本的失败理由必须各不相同 | CI 的 Nav switch gate；本地可跑 |
-| `node --check web/oka-wifi.js` | 用真实 JS 解析器验语法（不是正则数括号）；runner 缺 node 时**明确报错**，不静默跳过 | CI 的 Web assets gate |
+| `devkit/check-v1616-audio.py` | v1.6.16 音频拦截闸门，5 条判据：四个 `AVAudioSession` 钩必须真注册（`setActive:` / `setActive:withOptions:` / `setCategory:` / `setCategory:mode:`）且注册前 `dlopen` AVFAudio、注册**不得**包在 `if (gEnableBlockAudio)` 里（gate 会让钩子在「恰好关着」时消失，下一次打开即失效）；`setActive:YES` 必须 `return YES` 假装成功、且原实现仍在放行分支被调用（拦死了放行就是死代码）；放行判据必须读 `AllowHostAudio`；Playback / SoloAmbient / PlayAndRecord 必须在两个 setCategory 钩的函数体里被改写为 `Ambient`；两个偏好键必须读进全局。反证见 `selftest-v1616.py` | `build.sh` 内（4-0e 段）；CI 的 v1.6.16 gate 同代码 |
+| `devkit/check-v1616-archive.py` | v1.6.16 解压确认 + 原件保留闸门，8 条判据：四个解压入口必须真注册且按**结构判据**认类（`my_extractHere` / `my_fscExtractTo` 的类变量必须回溯到 `FILESBROWSER_CLASS_MANGLED` / `_TtC7Blinker28FilesPathSelectionCordinator`，不是裸 `find` 字符串）；必须有确认弹窗（`UIAlertController` + 「解压」action + `Cancel` 样式）；`OkaKeepAdd(path)` 必须**先于** `if (p) p();`（放进 keep-set 再放行解压，顺序反了会漏保）；删除三通道必须齐（NSFileManager 两个 remove + `dlsym` 取 unlink/unlinkat）且四个函数体都判 `OkaKeepHit`；两个显式删除钩必须先 `OkaKeepRemove` 再走原版（拦用户自己要删 = 插件的 bug）；两个偏好键必须读进全局；`OkaKeepHit` 命中必须写 TTL 续期、宽限放行必须含 `OkaKeepAdd`（续期缺失 = 长链路解压漏保） | `build.sh` 内（4-0e 段）；CI 的 v1.6.16 gate 同代码 |
+| `devkit/selftest-v1616.py` | 上面两条闸门的反证：13 个破坏样本每个都要求**对应判据键精确变红**（如「拦截返回 NO」「unlink 符号名写错」「解压挂到错误的控制器上」「keep 续期删掉」），+ 3 个良性扰动不误报 + 磁盘 sha256 前后一致。实测 13/13 精确命中 | CI 的 v1.6.16 gate；本地可跑 |
+| `devkit/check-keepalive.py` + `selftest-keepalive.py` | v1.6.16 起外置的**音频保活负向闸门**（v1.6.0 起产物已无保活链，防回流）：只盯四个保活专属指纹——`AVAudioPlayer` / `setNumberOfLoops:` / `setVolume:` / `Happy Dreams.mp3`。**不**把 `AVAudioSession` 类名列入禁用（功能 7 拦音频必须引用它，v1.6.16 之前那版笼统清单会误杀新功能——假 FAIL 比漏报更能把人带偏）。反证：干净放过 + 4 指纹逐个变红 + AVAudioSession 类名按新口径放过 | `build.sh` 内（4-0e 段前）；CI 的 v1.6.16 gate 同代码 |
+| `node --check web/oka-wifi.js` | 用真实 JS 解析器验语法（不是正则数括号）；runner 缺 node 时**明确报错**，不静默跳过 | CI 的 Web assets gate；本地可跑 |（不是正则数括号）；runner 缺 node 时**明确报错**，不静默跳过 | CI 的 Web assets gate |
 
 `build.sh` 里还有一层**网页交互指纹闸门**（v1.1.5 起逐版扩充）：要求 JS 里出现一组关键符号名
 （`toggleRowSelection` / `decorateRows` / `downloadItem` / `zipDirectory` / `oka-mtime-cell` /
@@ -883,7 +927,7 @@ v1.1.3 起插件**不输出任何系统日志**，所以判据一律看功能表
 | 长按没菜单项 | `didFinishLaunching` 没被 hook 到 | 确认不是从后台恢复（此时不会重走 didFinishLaunching，重启 App 即可）；确认 AppDelegate 类名 |
 | 点了崩溃（`brk`） | Swift 强解包 trap（`brk #1`） | 代码已按「只有 `httpServer` 必须为真」判断，其余 6 个 outlet 是 Swift `weak`，页面没上屏时本来就该是 nil。若仍崩，抓 crash log 里 `0x100013e2x` 附近的 pc 定位到具体强解包点 |
 | 能开但地址显示 `unknown` | `serverURL` hook 没生效 / 类没找到 | 直接看功能：地址文字、二维码、复制按钮应一起正确。v1.0.2 的主力是 hook `-[GCDWebServer serverURL]`；应急可直接在电脑浏览器开 `http://172.20.10.1:8080` |
-| 开了但电脑连不上 / 切后台就断 | 进程被挂起 | App 包内自带 `Happy Dreams.mp3` 用于静音后台保活；确认该素材存在、且 prefs 没关掉保活 |
+| 开着连上过、切一会儿后台再回来网页打不开 | 进程被挂起 / 假死 | 无音频保活链（现行构建刻意不挂，防止抢占音频），切后台被挂起后端口即断，回前台即恢复；开着不动时的假死由 v1.6.7 自愈兜底（45s 探活 + 90s 防抖）。还打不开就走上一行的自愈排查 |
 | 蜂窝下按钮还是不出现 | flags 没被改写 | 确认 prefs 的 `EnableCellular` 未被关掉；确认 App 是 1.7.5；重启 App 再试（层 2 兜底是 `viewDidLoad` / reachability 后强制显示按钮） |
 | 快捷菜单点了没反应 | `gServerPort` 未清零，被误判成「已在运行」 | 已 hook `-[GCDWebServer stop]` 清零；若 App 走别的停服路径会误判，重启 App 再试 |
 | 操作过一次后再点移动，仍带着上次勾选的文件 | 选中集合没随列表重建清空（v1.1.4 已修） | 确认装的是 1.1.4；控制台执行 `document.querySelectorAll('#listing .oka-checkbox:checked').length` 应为 0 |
@@ -913,12 +957,14 @@ v1.1.3 起插件**不输出任何系统日志**，所以判据一律看功能表
 | 顶部还是很空 / 上传任务框还是占地方 | `body.oka-compact` 没加上，或注入的 CSS 被缓存了 | 控制台看 `document.body.classList.contains('oka-compact')`；为真但样式没变就强刷（Ctrl+F5）。任务面板的折叠由 `setTasksExpanded(false)` 控制，若上传后明细直接展开，检查 `startUpload()` 里那行是否被删；也可直接点头部「展开 / 收起」验证切换是否可用 |
 | 页面源码里出现两次 `OKA-WIFI-INJECTED` | 幂等标记失效（类方法 + 实例方法双 hook 都注入了） | 正常情况下 `OkaAugmentVariables` 会在第二次命中时直接返回原 variables。若重复，检查 `rangeOfString:@"OKA-WIFI-INJECTED"` 是否被改掉 |
 | 拖入文件夹后只剩顶层文件、子目录丢了 | `create` 用 `withIntermediateDirectories:NO`，父目录不存在时整条链会失败 | 任务面板会显示每个目录的失败原因。代码已按深度升序逐级创建并对「目录已存在」做 `list` 反查；若仍失败，把任务面板的失败明细发来 |
-| 导航栏上没有那颗 WiFi 开关胶囊 | 页面不是文件列表页（在 WiFi 传输页 / 设置页时按设计不挂）；或装的是 v1.6.10 及更早（该功能 v1.6.11 才有）；**或装的是 v1.6.11——那一版的守卫判据写错了，见下一行** | 先回到「我的本地文件」那一页（导航栏左侧是三条横线的那页）再看。仍在 → 打开 App 设置面板核对「插件版本」行必须是 `v1.6.15`；旧实例残留时重装并重启 App |
+| 导航栏上没有那颗 WiFi 开关胶囊 | 页面不是文件列表页（在 WiFi 传输页 / 设置页时按设计不挂）；或装的是 v1.6.10 及更早（该功能 v1.6.11 才有）；**或装的是 v1.6.11——那一版的守卫判据写错了，见下一行** | 先回到「我的本地文件」那一页（导航栏左侧是三条横线的那页）再看。仍在 → 打开 App 设置面板核对「插件版本」行必须是 `v1.6.16`；旧实例残留时重装并重启 App |
 | **v1.6.11 装完开关完全没出现**（不崩溃、不报错、什么都没有） | `OkaInstallXferSwitch` 的守卫是 `if (!vc.navigationController) return;`。子控制器读 `navigationController` 同样返回非 nil（它会沿 `parentViewController` 往上找），于是守卫放行，item 被塞进一份**永远不会被渲染**的 `navigationItem` —— 导航栏只读 `topViewController` 的 item | 这是 v1.6.11 的已知缺陷，v1.6.12 已修：判据改为 `nav.topViewController == vc`，并补了「挂 navigationBar 本体」「挂 vc.view」两条回退。**验证方法**：连上 WiFi 传输后打开 `http://<地址>/oka-xfer`，看 `route` 字段——`A-navitem` / `B-navbar` / `C-view` 哪个生效一目了然；`calls: 0` 说明 hook 根本没跑 |
 | 开关胶囊点了没反应（能看状态、就是点不开） | **v1.6.12 及更早的手势 target 是局部变量**：为了「让构造函数干净一点」单独造了个 `OkaXferTapTarget` 承载体，而 UIKit 的约定是控件**不保留** target（识别器只有弱引用），承载体出函数即释放 → 点击时目标已死，**不崩、不报错、什么都不发生**（状态显示走 ticker 另一条链路，所以只有「点」是死的） | v1.6.13 已修（target 改为胶囊自身，承载体类整个删掉）。**先用 `taps` 字段区分**：连上 WiFi 传输后打开 `http://<地址>/oka-xfer`，`taps` 一直 0 = 触摸没到胶囊（还是旧版或热区被挡住）；`taps` 在涨而 `state` 不变 = 手势到了、开关逻辑没成。若 `taps` 在涨、`state` 不变且**弹「没找到传输服务」**：那是 v1.6.13 及更早的已知缺陷——从没在 App 的 WiFi 传输页开过时启动链两条路全断（详见「功能 6」v1.6.14 小节），v1.6.14 已补第三条兜底，升版即修；兜底前留了验类，App 传输页类真找不到时仍会弹这句 |
 | **第一次点胶囊就提示「没找到传输服务，请在 App 的 WiFi 传输页手动开启一次」**（去 App 手动开一次后胶囊才能正常开关） | v1.6.13 及更早的已知缺陷：从未开过传输时，启动链两条路必然同时失败——屏幕上没有传输页，无界面页的四个 Swift weak outlet 全是 nil、`OkaXferOutletsReady` 必 NO；服务实例也没创建过，`gServerInstance` 为 nil。「手动开一次就能用」只是因为开过之后这两条路才通 | **v1.6.14 已修**：`OkaXferStart` 补第三条兜底（长按菜单同一条启动链 `StartWiFiTransfer(NO)`），从未开过也能直接点开；`OkaXferOutletsReady` 守卫没动（守的是七个 `brk #1` 硬崩），只是启动分支不再被它赌死 |
 | 胶囊显示「已停止」 | 服务对外报在跑但本地回环 connect 失败 = 假死（与功能 5 同一套探活口径），不是显示错误 | 点一下开关（先关后开），或直接依赖 v1.6.7 的自愈（90s 防抖）；若反复出现，多为路由器踢客户端 / Wi-Fi 漫游，考虑固定 IP 或用热点 |
 | 胶囊一直显示「待连接」，但电脑上网页已经打开过 | v1.6.15 起「已连接」带 25s latch 宽限：网页**开着**时会跳到已连接并保持；浏览器关掉 / keep-alive 到期后连接归零，最迟 25s 落回待连接。若网页开着仍恒显待连接：`_activeConnections` 的口径是「已建立的 HTTP 连接」，浏览器请求结束、进入 keep-alive 空闲或页面关闭后会归零，它不等于「有电脑连着」（这是如实反映，README「功能 6」已写明限度） | 已是 v1.6.15 还恒显待连接时，打开 `http://<地址>/oka-xfer` 看 `conns` / `grace` 自证：`conns > 0` 而屏上待连接 = 显示层没接上 latch（对照 `stateHysteresis` 判据）；`conns` 恒 0 = 连接确实不在（浏览器已关 / 从未建立），不是插件的错 |
+| **一进 App，别的 App 放的音乐就停** | 宿主的 `UIBackgroundModes: audio` + 启动链（GAD 广告 SDK / BNAudio）激活了 `AVAudioSession` | v1.6.16 起四个钩子拦在方法层：`setActive:YES` 假装成功不真激活、Playback/SoloAmbient/PlayAndRecord 一律改写为 Ambient。若宿主自己要播的声音也不响了（自带播放器 / 视频页），把 `AllowHostAudio` 设 YES 放行（默认拦）。连上传输后看 `http://<地址>/oka-xfer`：`audBlk` 一直 0 = 钩子没生效 |
+| 点压缩包 / ipa 就默默自动解压，解压完原文件还没了 | 宿主的 `Blinker3` 四个解压入口（`handleExtractHereAction:` / `handleExtractToAction:` / `handleExtractionAction:toDir:` / FSC `fileExtractToAction:`）默认直接解，Swift 侧 `unlinkOnSuccess` 解压即删原件 | v1.6.16 起先弹「是否解压」确认框（取消即什么都不做）；确认后 keep-set 保住原文件，删除三通道（NSFileManager 两个 remove + libc unlink/unlinkat）命中即假装删成功。显式删除文件不受影响（删前先撤 keep）。`ArchivePrompt=false` 恢复旧行为、`KeepArchive=false` 恢复「删原件」。原文件没保住时看 `keepHits` 是否随解压增长 |
 | 点了胶囊没有「闪一下」的反馈 | v1.6.14 起点按即播 `okaFlashFeedback`（背景增亮 + 轻微放大 0.3s 收回）。没有即装的是 v1.6.13 及更早 —— 该版本无此动画 | 核对面板「插件版本」行；反馈动画只动胶囊自身背景 / 缩放，不碰状态圆点与文字，不会与每秒一次的状态渲染互相覆盖 |
 | **连接后胶囊在已连接/待连接（或待连接/已停止）之间自动来回切换** | v1.6.14 及更早用瞬时口径，三个根因：H1 `_activeConnections` 是瞬时值，浏览器 keep-alive 空档的单帧采样就把「已连接」打回「待连接」；H2 自己的探活回环 connect 可能自计数（冒充连接）；H3 单次探活失败即判「已停止」，下次成功又画回来。详见 README「功能 6」第 ⑤ 条 | **v1.6.15 已修**：已连接 25s latch 宽限（H1）+ 连续 2 次探活失败才判已停止（H3）+ latch 时间戳只在快路径刷新（H2）。真实断开最迟 25s 落回待连接、服务器真死最迟约 4s 判已停止——这两件事**不应该**再自动来回。若仍在跳，打开 `http://<地址>/oka-xfer`：`grace` 持续被刷新而 `conns` 恒 0 = 有东西在冒充连接（宿主自身在周期 stop/start 服务），把这俩值记下来反馈，那不是显示层能修的 |
 | 进出一次选择模式后开关消失 | 只挂 `viewDidLoad` 没挂 `viewWillAppear:`（`build.sh` 的 `bothHooks` 判据就是钉这个） | 确认装的是 v1.6.15 且构建未跳过闸门；跑 `python3 devkit/check-navswitch.py Tweak.xm` 应全绿 |
@@ -943,7 +989,7 @@ v1.1.3 起插件**不输出任何系统日志**，所以判据一律看功能表
 ## 五、已知限制（如实说明）
 
 1. **编译环境是 macOS，本机（Windows）无法验证真实编译。** 代码做了静态审查（括号平衡、函数定义顺序、函数指针签名与赋值、ARC 桥接配对、格式串类型）。本机已用「桩替换 `xcrun`」把 `build.sh` 三个变体从编译一路跑到打包全部 `exit=0`，并在本地用 `verify-deb.py` 把三个 deb 的 C1~C13 全部跑通；`shell` 语法、打包链路、校验判据的正反方向都已实测（v1.6.13 另跑了装期脚本仿真树：100 个 App 的容器树下新旧写法行为一致、宿主识别正确、退出码 0）。但**真正的 `clang` 编译与 `codesign` 只能在 macOS 上发生**——桩产出的 dylib 不是可运行代码，本地 deb 也**不能装到手机上**。唯一可交付产物必须来自 CI。
-2. **后台保活依赖音频后台模式。** App 的 `UIBackgroundModes` 是 `audio`/`fetch`，用音频钉住进程是可行的，但 iOS 会占一个「正在播放」状态（音量 0，听不到）。若你介意，可在 prefs 里关掉——但那会导致切后台后端口失效。
+2. **没有后台保活，切后台端口可能失效。** 早期设想的「`AVAudioSession` Playback + 静音音频循环钉住进程」方案现行构建**不装载**（负向闸门 `devkit/check-keepalive.py` 防回流：源码与 dylib 都不得再出现 `AVAudioPlayer` / `setNumberOfLoops:` / `setVolume:` / `Happy Dreams.mp3` 四个保活专属指纹）。代价如实说明：切后台后进程若被系统挂起，端口即断、电脑网页打不开，回前台即恢复；开着传输放着不管时的假死由功能 5（v1.6.7 起 45s 回环探活 + 自动重放）兜底。
 3. **`_GCDWebServerGetPrimaryIPAddress` 靠符号名 hook。** 若 App 换 GCDWebServer 版本或静态链接，符号可能找不到。这层失效**不影响 v1.0.2 的主力修复**（`serverURL` 是 ObjC 方法 hook）；只有 `GCDWebServer` 类本身找不到时才会退化到 UI 层写回。功能 2a 与功能 1 始终不受影响。
 4. **地址优先级是启发式。** `bridge* > en* > pdp_ip*` 覆盖了绝大多数场景；若你同时开了 VPN 且 VPN 也建了 `bridge` 接口，可能选错；此时界面上显示的地址会不是热点网段，只能从地址本身判断（v1.1.3 起不再输出接口打分日志）。
 5. **端口是 App 自己定的，插件不改。** v1.0.2 直接从 `[self port]` 读真实端口（`GCDWebServer` 公开属性）、`isRunning` 读运行状态，`stop` 时清零；不再靠猜 8080，也不再依赖 `startWithPort:` 是否被命中。端口 LISTEN 探测只保留为 UI 兜底层的补充手段。
@@ -1012,7 +1058,7 @@ wifitweak/
 
 ### 可选：偏好设置
 
-插件会读 `/var/mobile/Library/Preferences/com.oka.wifitweak.plist`，六个开关，缺省全开：
+插件会读 `/var/mobile/Library/Preferences/com.oka.wifitweak.plist`，十个开关，缺省全开（v1.6.16 起多四个；唯一例外是 `AllowHostAudio` 默认 `false`——默认拦宿主音频、不让它抢会话，宿主自己的播放器不响时再手动开）：
 
 ```xml
 <dict>
@@ -1022,6 +1068,10 @@ wifitweak/
     <key>EnableWebEnhance</key>  <true/>   <!-- 功能 3：网页拖放上传 / 批量移动 -->
     <key>CopyURLOnShortcut</key> <true/>   <!-- 开启后复制地址到剪贴板 -->
     <key>ServiceHeal</key>       <true/>   <!-- 功能 5：服务假死自愈（回环探活 + 自动重放，v1.6.7） -->
+    <key>BlockAudio</key>        <true/>   <!-- 功能 7：不抢占音频会话（进 App 不停别的 App 的音频，v1.6.16） -->
+    <key>AllowHostAudio</key>    <false/>  <!-- 功能 7：放行宿主自己的音频（默认拦；宿主播放器不响时设 YES） -->
+    <key>ArchivePrompt</key>     <true/>   <!-- 功能 8：点压缩包先问是否解压（v1.6.16） -->
+    <key>KeepArchive</key>      <true/>   <!-- 功能 8：解压后保留原文件、拦删除通道（v1.6.16） -->
 </dict>
 ```
 

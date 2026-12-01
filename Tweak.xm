@@ -5,6 +5,8 @@
 //
 //  功能 1  桌面图标长按 → "开启 WiFi 传输"，点一下直接开启并把地址复制到剪贴板
 //  功能 2  蜂窝网络 / 个人热点下也能开启 WiFi 传输，且显示正确的热点 IP
+//  功能 3  不再一进 App 就抢占音频会话（其他 App 的音乐不再被打断）
+//  功能 4  点压缩包先问「是否解压」；确认后解压且原文件保留（不删）
 //
 // ----------------------------------------------------------------------------
 //  逆向依据（全部为 1.7.5 arm64 原版静态分析结果，非猜测）
@@ -119,11 +121,23 @@
 //   采样不再翻转）、连续探活失败计满才判已停止（单次回环超时不再误判）、
 //   latch 时间戳只在不探活的快路径刷新（探活回环 connect 可能自计数），
 //   见 OkaXferConnState / OkaXferDisplayState 处的 H1/H2/H3 注释。
+//   v1.6.16：两条用户增强（都并进本插件，不单独发包）：
+//     ① 不再抢占音频 —— hook AVAudioSession：setActive:YES 直接拦（返回
+//        YES 不激活，其他 App 的音频不再被打断），setCategory: 把
+//        Playback/SoloAmbient/PlayAndRecord 降级为 Ambient（不打断他人）。
+//        被拦调用方用 dladdr 记录到 /oka-xfer 的 audFrame，不靠猜。
+//     ② 解压先问、留原件 —— hook FilesBrowserController(Blinker3) 的
+//        handleExtractHereAction: / handleExtractToAction: /
+//        handleExtractionAction:toDir: 与 FilesPathSelectionCordinator 的
+//        fileExtractToAction:：先弹「是否解压」，确认后才放行；确认时把
+//        原文件路径放进 keep-set，300s 内所有删除通道（NSFileManager
+//        removeItem*、libc unlink/unlinkat）对拦下该路径一律假装成功。
+//        用户显式删除（handleDeleteAction:/fileDeleteAction:）优先，撤保护。
 // ★ 这个值必须与 CI 的 VERSION 一致：设置面板「插件版本」行直接显示它，
 //   README 排错表也让人按它核对装的是哪一版。v1.6.12 首轮就是漏改这一行，
 //   产物里仍是 v1.6.11 —— 功能是新的、版本号是旧的，比不显示更误导人。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.15"
+#define OKA_BUILD_TAG @"v1.6.16"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -169,6 +183,31 @@ static BOOL gEnableCellular    = YES;   // 功能 2a：蜂窝/热点可开启
 static BOOL gEnableIPFix       = YES;   // 功能 2b：热点 IP 修正
 static BOOL gEnableWebEnhance  = YES;   // 功能 3：电脑网页端拖放上传 / 批量移动
 static BOOL gCopyURLOnShortcut = YES;   // 长按开启后把地址复制到剪贴板
+
+// ★ v1.6.16 用户增强一：不抢音频。
+//   根因（1.7.5 arm64 静态分析）：Info.plist 声明 UIBackgroundModes: audio，
+//   主二进制静态链入的 GAD 广告 SDK / BNAudio（EZAudio）在启动链里会激活
+//   AVAudioSession —— setActive:YES 一走，其他 App 的音乐就被打断。
+//   这里不拆二进制、不动 plist（会破坏签名），在 ObjC 方法层拦：
+//     · setActive:YES          → 直接拦，返回 YES 假装成功（不激活）
+//     · setCategory:           → Playback/SoloAmbient/PlayAndRecord 改写成
+//                                Ambient（Ambient 不打断别人，宿主自身
+//                                需要出声的场景由 AllowHostAudio 兜底放行）
+//   plist: BlockAudio = false 可整套关掉（默认开）。
+static BOOL gEnableBlockAudio = YES;
+//   plist: AllowHostAudio = true 时放行宿主自己的音频（广告/内置播放器
+//   会重新开始打断别人）。默认 NO = 一律不抢。
+static BOOL gAllowHostAudio    = NO;
+
+// ★ v1.6.16 用户增强二：解压先问、留原件。
+//   根因：FilesBrowserController(Blinker3) 的 handleExtractHereAction: 等
+//   三个 action 一点就直接解压，BNArchive 解压成功后按 Swift 侧
+//   NSUserDefaults unlinkOnSuccess 直接把原文件删掉。
+//   弹窗只在点解压时出现一次；确认后放行 + keep-set 保原件。
+//   plist: ArchivePrompt = false 免弹窗（恢复原版直解压行为）。
+static BOOL gEnableArchivePrompt = YES;
+//   plist: KeepArchive = false 时不拦删除（解压后照原版删原文件）。
+static BOOL gEnableKeepArchive   = YES;
 
 // ★ v1.3.0 固定访问地址（只加不改）
 //   原版端口本来就是固定的 5426，http://<IP>:5426 的访问方式**原样保留**。
@@ -246,6 +285,11 @@ static void LoadPrefs(void) {
     if (d[@"ServiceHeal"])       gEnableServiceHeal = [d[@"ServiceHeal"] boolValue];
     if (d[@"EnableWebEnhance"])  gEnableWebEnhance  = [d[@"EnableWebEnhance"] boolValue];
     if (d[@"CopyURLOnShortcut"]) gCopyURLOnShortcut = [d[@"CopyURLOnShortcut"] boolValue];
+    // v1.6.16：三条增强开关（默认值见上面定义处，这里只读 plist 显式配置）
+    if (d[@"BlockAudio"])     gEnableBlockAudio   = [d[@"BlockAudio"] boolValue];
+    if (d[@"AllowHostAudio"]) gAllowHostAudio     = [d[@"AllowHostAudio"] boolValue];
+    if (d[@"ArchivePrompt"])  gEnableArchivePrompt = [d[@"ArchivePrompt"] boolValue];
+    if (d[@"KeepArchive"])    gEnableKeepArchive   = [d[@"KeepArchive"] boolValue];
     if (d[@"EnableFixedAddr"])   gEnableFixedAddr   = [d[@"EnableFixedAddr"] boolValue];
     if (d[@"EnableFixedPort"])   gEnableFixedPort   = [d[@"EnableFixedPort"] boolValue];
     if (d[@"FixedPort"]) {
@@ -3252,6 +3296,419 @@ static id OkaStatResponse(id server, id request) {
 //  不碰那条红线的可观测通道 —— 而且它本来就是这个插件的主界面。
 //  （源码侧那条判据 v1.6.12 起已改为「先剥注释再查」：这段说明写着这两个
 //   名字，裸 grep 会把文档当代码打死，本文件就是这么把三个 job 全打红的。）
+// v1.6.16 两段增强共用的串行队列（hook 跑在任意线程，计数器与 keep-set
+// 的读写必须串行化）。必须定义在两段增强的最前面 —— 音频钩子先用。
+static dispatch_queue_t OkaSyncQueue(void) {
+    static dispatch_queue_t q = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = dispatch_queue_create("com.oka.wifitweak.sync", DISPATCH_QUEUE_SERIAL);
+    });
+    return q;
+}
+static NSMutableDictionary *gOkaKeep = nil;   // 标准化路径 -> 过期时刻（reference date）
+
+// ===========================================================================
+//  五、v1.6.16 用户增强一：不抢音频
+// ===========================================================================
+// 【根因】（1.7.5 arm64 静态分析，非猜测）
+//   Info.plist 声明 UIBackgroundModes = audio（制度许可，不算 bug）；
+//   真正抢音频的是主二进制静态链入的两处初始化链：
+//     · GAD 广告 SDK（GoogleMobileAds）静态在二进制里，开屏/插屏广告
+//       初始化会走 AVAudioSession setCategory:Playback + setActive:YES；
+//     · BNAudio.framework（EZAudio）音频播放器初始化同样激活会话。
+//   两者都是宿主进程内的普通 ObjC 调用，所以在 AVAudioSession 方法层拦
+//   最贴近根因，且不碰 plist / 不动二进制字节（不会破坏签名）。
+//
+// 【口径】
+//   · setActive:YES          直接拦：返回 YES 假装成功，会话不激活 →
+//                             其他 App 的音乐/播客不再被打断。
+//   · setCategory:           把 Playback / SoloAmbient / PlayAndRecord
+//                             改写成 Ambient —— Ambient 与别人混音，
+//                             不打断；宿主真要出声的场景用放行开关兜底。
+//   · 两个开关（plist）：BlockAudio=false 整套关掉（默认开）；
+//                         AllowHostAudio=true 放行宿主自己的音频
+//                         （广告/内置播放器会重新开始打断别人，默认 NO）。
+//   · 被拦的调用方用 dladdr 记到 /oka-xfer 的 audFrame —— 排错时不靠猜。
+// ---------------------------------------------------------------------------
+
+// 计数器（/oka-xfer 自证用；更新都走串行队列，读允许轻微 races）
+static NSInteger gAudBlkCount   = 0;   // 拦下的 setActive:YES 次数
+static NSInteger gAudPassCount  = 0;   // 放行的次数（AllowHostAudio=YES）
+static NSInteger gAudCatCount   = 0;   // category 被降级为 Ambient 的次数
+static NSString *gAudLastFrame  = nil; // 最近一次被拦的调用方（dladdr 描述）
+
+// 最近一次被拦调用的调用方。__builtin_return_address(0) 在钩子函数里
+// 拿到的正是"调 setActive 的那一帧"（objc_msgSend 之后回到的真调用者）。
+static NSString *OkaFrameDesc(void) {
+    void *ra = __builtin_return_address(0);
+    Dl_info info;
+    memset(&info, 0, sizeof(info));
+    if (ra && dladdr(ra, &info) && info.dli_fname) {
+        const char *base = strrchr(info.dli_fname, '/');
+        const char *sym  = info.dli_sname ? info.dli_sname : "";
+        return [NSString stringWithFormat:@"%s %s+%#lx",
+                base ? base + 1 : info.dli_fname, sym,
+                (unsigned long)((char *)ra - (char *)info.dli_sbase)];
+    }
+    return @"(unknown)";
+}
+
+// AVAudioSessionCategory* 是 iOS 2 至今稳定的字符串常量（值就是字面量），
+// 直接比字面量，避免 tweak 侧引入 AVFAudio 头/链接依赖。
+static BOOL OkaIsLoudCategory(NSString *cat) {
+    if (![cat isKindOfClass:[NSString class]]) return NO;
+    return [cat isEqualToString:@"AVAudioSessionCategoryPlayback"] ||
+           [cat isEqualToString:@"AVAudioSessionCategorySoloAmbient"] ||
+           [cat isEqualToString:@"AVAudioSessionCategoryPlayAndRecord"];
+}
+static NSString *const kOkaQuietCategory = @"AVAudioSessionCategoryAmbient";
+
+typedef BOOL (*AVSetActive_t)(id, SEL, BOOL, NSError **);
+static AVSetActive_t orig_avSetActive = NULL;
+static BOOL my_avSetActive(id self, SEL _cmd, BOOL active, NSError **err) {
+    if (active && gEnableBlockAudio) {
+        if (!gAllowHostAudio) {
+            dispatch_sync(OkaSyncQueue(), ^{
+                gAudBlkCount++;
+                gAudLastFrame = OkaFrameDesc();
+            });
+            return YES;   // 不激活：别的 App 的音频不会被打断
+        }
+        dispatch_sync(OkaSyncQueue(), ^{ gAudPassCount++; });
+    }
+    return orig_avSetActive(self, _cmd, active, err);
+}
+
+typedef BOOL (*AVSetActiveOpts_t)(id, SEL, BOOL, NSUInteger, NSError **);
+static AVSetActiveOpts_t orig_avSetActiveOpts = NULL;
+static BOOL my_avSetActiveOpts(id self, SEL _cmd, BOOL active,
+                               NSUInteger opts, NSError **err) {
+    if (active && gEnableBlockAudio) {
+        if (!gAllowHostAudio) {
+            dispatch_sync(OkaSyncQueue(), ^{
+                gAudBlkCount++;
+                gAudLastFrame = OkaFrameDesc();
+            });
+            return YES;
+        }
+        dispatch_sync(OkaSyncQueue(), ^{ gAudPassCount++; });
+    }
+    return orig_avSetActiveOpts(self, _cmd, active, opts, err);
+}
+
+typedef BOOL (*AVSetCategory_t)(id, SEL, NSString *, NSError **);
+static AVSetCategory_t orig_avSetCategory = NULL;
+static BOOL my_avSetCategory(id self, SEL _cmd, NSString *cat, NSError **err) {
+    if (gEnableBlockAudio && !gAllowHostAudio && OkaIsLoudCategory(cat)) {
+        dispatch_sync(OkaSyncQueue(), ^{ gAudCatCount++; });
+        return orig_avSetCategory(self, _cmd, kOkaQuietCategory, err);
+    }
+    return orig_avSetCategory(self, _cmd, cat, err);
+}
+
+typedef BOOL (*AVSetCategoryMode_t)(id, SEL, NSString *, NSString *, NSUInteger, NSError **);
+static AVSetCategoryMode_t orig_avSetCategoryMode = NULL;
+static BOOL my_avSetCategoryMode(id self, SEL _cmd, NSString *cat,
+                                 NSString *mode, NSUInteger opts, NSError **err) {
+    if (gEnableBlockAudio && !gAllowHostAudio && OkaIsLoudCategory(cat)) {
+        dispatch_sync(OkaSyncQueue(), ^{ gAudCatCount++; });
+        return orig_avSetCategoryMode(self, _cmd, kOkaQuietCategory, mode, opts, err);
+    }
+    return orig_avSetCategoryMode(self, _cmd, cat, mode, opts, err);
+}
+
+// ===========================================================================
+//  六、v1.6.16 用户增强二：解压先问 + 保留原文件
+// ===========================================================================
+// 【入口】（1.7.5 arm64 静态分析，非猜测）
+//   FilesBrowserController 的"更多"菜单三连（都在 ObjC 分类 Blinker3 里，
+//   运行期并入该类方法表，class_getInstanceMethod 找得到）：
+//     -[FBC handleExtractHereAction:]       v24@0:8@16   ——「解压到当前目录」
+//     -[FBC handleExtractToAction:]         v24@0:8@16   ——「解压到…」弹目录选择器
+//     -[FBC handleExtractionAction:toDir:]  v32@0:8@16@24 —— 真正干活的工人
+//   FilesPathSelectionCordinator（选完目录后的动作）：
+//     -[FSC fileExtractToAction:]           v24@0:8@16
+//   原文件身份：FBC 的 ivar currentFileWithMoreAction（ivars 表第 66 项里
+//   实测存在），打开"更多"菜单时（beginToShowMoreViewOptionsAction）快照。
+//
+// 【为什么必须拦"删除"而不能只改开关】
+//   BNArchive 解压成功后按 Swift 侧 NSUserDefaults unlinkOnSuccess 直接把
+//   原文件删掉。那是 Swift 对 NSUserDefaults 的 extension，**没有 ObjC
+//   selector 可 hook**；能拦的只有删除发生的共用通道：
+//     · -[NSFileManager removeItemAtPath:error:] / removeItemAtURL:error:
+//       （Swift FileManager.removeItem 就是桥接到这两个 ObjC 方法）
+//     · libc unlink / unlinkat（最后兜底）
+//   口径：确认解压时把原文件路径放进 keep-set（300s，命中续期），上述通道
+//   见到 keep-set 里的路径一律"假装成功"（返回 YES / 0，什么都不做）。
+//   用户显式删除（handleDeleteAction:/fileDeleteAction:）优先 —— 先撤
+//   keep 再走原版，否则刚解压完想手删原文件也要等 TTL。
+//
+// 【开关】ArchivePrompt=false 免弹窗；KeepArchive=false 不拦删除。
+// ---------------------------------------------------------------------------
+
+// 一次确认的宽限期：宿主"解压到…"要先弹目录选择器，选完才真解压，会二次
+// 进入本钩子；用户已经点过一次"解压"之后 120s 内不再重复弹窗。
+static const NSTimeInterval kOkaExtConfirmGrace = 120.0;
+// keep-set 存活时间（秒）。命中一次就续期 —— 解压是异步的（完成后才删），
+// 删除发生时条目必须还活着。
+static const NSTimeInterval kOkaKeepTTL = 300.0;
+
+static NSInteger gExtPromptCount = 0;   // 弹了几次确认框
+static NSInteger gExtOKCount     = 0;   // 用户点了「解压」
+static NSInteger gExtCancelCount = 0;   // 用户点了「取消」
+static NSInteger gExtNoPathCount = 0;   // 确认了但拿不到原文件路径（keep-set 盲区）
+static NSInteger gKeepHitCount   = 0;   // 删除被 keep-set 拦下的次数
+static NSTimeInterval gExtConfirmedAt = -1e9;
+static NSString *gOkaMoreFilePath = nil;   // 打开「更多」菜单时快照的当前文件路径
+
+// keep-set：解压确认后原文件路径 -> 过期时刻（reference date, NSNumber）。
+// 与计数器共用同一个串行队列：音频钩子、文件删除钩子都跑在任意线程，
+// NSMutableDictionary 并发读写会崩，@synchronized 在文件 IO 路径上太啰嗦。
+
+// 调用方必须已持有 OkaSyncQueue。
+static void OkaKeepPruneLocked(NSTimeInterval now) {
+    if (!gOkaKeep.count) return;
+    NSMutableArray *dead = nil;
+    for (NSString *k in gOkaKeep) {
+        if ([gOkaKeep[k] doubleValue] <= now) {
+            if (!dead) dead = [NSMutableArray array];
+            [dead addObject:k];
+        }
+    }
+    if (dead.count) [gOkaKeep removeObjectsForKeys:dead];
+}
+
+static void OkaKeepAdd(NSString *path) {
+    if (![path isKindOfClass:[NSString class]] || !path.length) return;
+    NSString *std = [path stringByStandardizingPath];
+    if (!std.length) return;
+    NSTimeInterval exp = [NSDate timeIntervalSinceReferenceDate] + kOkaKeepTTL;
+    dispatch_sync(OkaSyncQueue(), ^{
+        if (!gOkaKeep) gOkaKeep = [NSMutableDictionary dictionary];
+        [gOkaKeep setObject:@(exp) forKey:path];
+        [gOkaKeep setObject:@(exp) forKey:std];
+        OkaKeepPruneLocked([NSDate timeIntervalSinceReferenceDate]);
+    });
+}
+
+static void OkaKeepRemove(NSString *path) {
+    if (![path isKindOfClass:[NSString class]] || !path.length) return;
+    NSString *std = [path stringByStandardizingPath];
+    dispatch_sync(OkaSyncQueue(), ^{
+        [gOkaKeep removeObjectForKey:path];
+        if (std.length) [gOkaKeep removeObjectForKey:std];
+    });
+}
+
+// 命中测试（任意线程）。命中即续期并计数；过期条目按未命中处理并清掉。
+static BOOL OkaKeepHit(NSString *path) {
+    if (![path isKindOfClass:[NSString class]] || !path.length) return NO;
+    NSString *std = [path stringByStandardizingPath];
+    __block BOOL hit = NO;
+    dispatch_sync(OkaSyncQueue(), ^{
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        OkaKeepPruneLocked(now);
+        NSArray *keys = std.length ? @[path, std] : @[path];
+        for (NSString *k in keys) {
+            NSNumber *exp = gOkaKeep[k];
+            if (!exp) continue;
+            if ([exp doubleValue] > now) {
+                gOkaKeep[k] = @(now + kOkaKeepTTL);
+                hit = YES;
+            } else {
+                [gOkaKeep removeObjectForKey:k];
+            }
+        }
+        if (hit) gKeepHitCount++;
+    });
+    return hit;
+}
+
+static NSUInteger OkaKeepLiveCount(void) {
+    __block NSUInteger n = 0;
+    dispatch_sync(OkaSyncQueue(), ^{
+        OkaKeepPruneLocked([NSDate timeIntervalSinceReferenceDate]);
+        n = gOkaKeep.count;
+    });
+    return n;
+}
+
+// ---------------------------------------------------------------------------
+// 原文件路径解析：ivar 里存的可能是 URL / 路径字符串 / 带 path 属性的模型对象
+// ---------------------------------------------------------------------------
+static id OkaReadIvar(id self, const char *name) {
+    if (!self) return nil;
+    Ivar iv = class_getInstanceVariable(object_getClass(self), name);
+    if (!iv) return nil;
+    return object_getIvar(self, iv);
+}
+
+static NSString *OkaPathFromFileObject(id obj) {
+    if (!obj) return nil;
+    if ([obj isKindOfClass:[NSString class]]) return (NSString *)obj;
+    if ([obj isKindOfClass:[NSURL class]]) {
+        NSString *p = [(NSURL *)obj path];
+        return p.length ? p : nil;
+    }
+    typedef id (*Msg_t)(id, SEL);
+    Msg_t msg = (Msg_t)(void *)objc_msgSend;
+    for (NSString *name in @[@"path", @"filePath", @"fullPath"]) {
+        SEL s = NSSelectorFromString(name);
+        if ([obj respondsToSelector:s]) {
+            @try {
+                id r = msg(obj, s);
+                if ([r isKindOfClass:[NSString class]] && [(NSString *)r length])
+                    return (NSString *)r;
+            } @catch (NSException *e) {
+                return nil;
+            }
+        }
+    }
+    return nil;
+}
+
+// ---------------------------------------------------------------------------
+// 确认弹窗 + 放行
+// ---------------------------------------------------------------------------
+static void OkaPresentExtractConfirm(UIViewController *vc, NSString *path,
+                                     dispatch_block_t proceed) {
+    if (![vc isKindOfClass:[UIViewController class]]) return;   // 弹不出来就别动：文件比一次点击重要
+    NSString *name = path.length ? path.lastPathComponent : @"压缩包";
+    UIAlertController *ac =
+        [UIAlertController alertControllerWithTitle:
+            [NSString stringWithFormat:@"是否解压「%@」？", name]
+                                        message:@"点「解压」之后，原文件仍会留在同一目录，不会被删除。\n\n"
+                                                @"（本提示由 WiFi 传输插件提供）"
+                                 preferredStyle:UIAlertControllerStyleAlert];
+    __block dispatch_block_t p = [proceed copy];
+    [ac addAction:[UIAlertAction actionWithTitle:@"解压"
+                                           style:UIAlertActionStyleDefault
+                                         handler:^(UIAlertAction *a) {
+        gExtConfirmedAt = [NSDate timeIntervalSinceReferenceDate];
+        gExtOKCount++;
+        OkaKeepAdd(path);
+        if (!path.length) gExtNoPathCount++;
+        if (p) p();
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"取消"
+                                           style:UIAlertActionStyleCancel
+                                         handler:^(UIAlertAction *a) {
+        gExtCancelCount++;
+    }]];
+    [vc presentViewController:ac animated:YES completion:nil];
+}
+
+static void OkaMaybeConfirmExtract(UIViewController *vc, dispatch_block_t proceed) {
+    NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+    if (now - gExtConfirmedAt < kOkaExtConfirmGrace) {
+        // 续期两件事：
+        //   ① 宽限窗口本身 —— 同一批连续操作（选目录等）不重复弹；
+        //   ② keep-set 条目 —— 宽限内放行意味着"用户已确认过的同一批操作"，
+        //      此时不放行会走到别的方法，原文件条目必须继续活着。
+        //      少了这条，用户在目录选择器里挑得久一点（或操作多步）就会
+        //      跨过 300s TTL，删除发生时条目已过期 = 原文件还是被删。
+        gExtConfirmedAt = now;
+        OkaKeepAdd(gOkaMoreFilePath);
+        if (proceed) proceed();
+        return;
+    }
+    gExtPromptCount++;
+    OkaPresentExtractConfirm(vc, gOkaMoreFilePath, proceed);
+}
+
+// 打开「更多」菜单：快照当前操作的文件路径（解压钩子从这里拿原文件路径）
+static void (*orig_showMoreOptions)(id, SEL);
+static void my_showMoreOptions(id self, SEL _cmd) {
+    orig_showMoreOptions(self, _cmd);
+    NSString *p = OkaPathFromFileObject(OkaReadIvar(self, "currentFileWithMoreAction"));
+    if (p.length) gOkaMoreFilePath = p;
+}
+
+// 「解压到当前目录」
+static void (*orig_extractHere)(id, SEL, id);
+static void my_extractHere(id self, SEL _cmd, id sender) {
+    if (!gEnableArchivePrompt) { orig_extractHere(self, _cmd, sender); return; }
+    OkaMaybeConfirmExtract((UIViewController *)self,
+                           ^{ orig_extractHere(self, _cmd, sender); });
+}
+
+// 「解压到…」（先弹目录选择器）
+static void (*orig_extractTo)(id, SEL, id);
+static void my_extractTo(id self, SEL _cmd, id sender) {
+    if (!gEnableArchivePrompt) { orig_extractTo(self, _cmd, sender); return; }
+    OkaMaybeConfirmExtract((UIViewController *)self,
+                           ^{ orig_extractTo(self, _cmd, sender); });
+}
+
+// 工人方法（两条路径最终都可能走到这里）
+static void (*orig_extraction)(id, SEL, id, id);
+static void my_extraction(id self, SEL _cmd, id sender, id dir) {
+    if (!gEnableArchivePrompt) { orig_extraction(self, _cmd, sender, dir); return; }
+    OkaMaybeConfirmExtract((UIViewController *)self,
+                           ^{ orig_extraction(self, _cmd, sender, dir); });
+}
+
+// 选完目录后的动作（FilesPathSelectionCordinator）
+static void (*orig_fscExtractTo)(id, SEL, id);
+static void my_fscExtractTo(id self, SEL _cmd, id sender) {
+    if (!gEnableArchivePrompt) { orig_fscExtractTo(self, _cmd, sender); return; }
+    OkaMaybeConfirmExtract((UIViewController *)self,
+                           ^{ orig_fscExtractTo(self, _cmd, sender); });
+}
+
+// 用户显式删除：本人意图优先，撤掉 keep 再走原版。
+// （自动删除走的是 BNArchive 的 Swift 内部调用，不会经过这两个 action。）
+static void (*orig_handleDelete)(id, SEL, id);
+static void my_handleDelete(id self, SEL _cmd, id sender) {
+    OkaKeepRemove(gOkaMoreFilePath);
+    orig_handleDelete(self, _cmd, sender);
+}
+static void (*orig_fileDelete)(id, SEL, id);
+static void my_fileDelete(id self, SEL _cmd, id sender) {
+    OkaKeepRemove(gOkaMoreFilePath);
+    orig_fileDelete(self, _cmd, sender);
+}
+
+// ---------------------------------------------------------------------------
+// 删除通道拦截：NSFileManager + libc。keep-set 命中 → 假装成功。
+// 注意 unlinkat 的 path 可能相对 dirfd（拼不出绝对路径就放行）；libc 层只做
+// 兜底，主路径是上面的 ObjC 方法。
+// ---------------------------------------------------------------------------
+static BOOL (*orig_nsfm_removePath)(id, SEL, NSString *, NSError **);
+static BOOL my_nsfm_removePath(id self, SEL _cmd, NSString *p, NSError **err) {
+    if (gEnableKeepArchive && [p isKindOfClass:[NSString class]] && OkaKeepHit(p))
+        return YES;   // 不删，也不写 error：调用方按成功处理
+    return orig_nsfm_removePath(self, _cmd, p, err);
+}
+
+static BOOL (*orig_nsfm_removeURL)(id, SEL, NSURL *, NSError **);
+static BOOL my_nsfm_removeURL(id self, SEL _cmd, NSURL *u, NSError **err) {
+    if (gEnableKeepArchive && [u isKindOfClass:[NSURL class]]) {
+        NSString *p = [u path];
+        if (p.length && OkaKeepHit(p)) return YES;
+    }
+    return orig_nsfm_removeURL(self, _cmd, u, err);
+}
+
+static int (*orig_unlink)(const char *);
+static int my_unlink(const char *path) {
+    if (gEnableKeepArchive && path) {
+        NSString *p = [NSString stringWithUTF8String:path];
+        if (p.length && OkaKeepHit(p)) return 0;
+    }
+    return orig_unlink(path);
+}
+
+static int (*orig_unlinkat)(int, const char *, int);
+static int my_unlinkat(int fd, const char *path, int flags) {
+    if (gEnableKeepArchive && path) {
+        NSString *p = [NSString stringWithUTF8String:path];
+        if (p.length && OkaKeepHit(p)) return 0;
+    }
+    return orig_unlinkat(fd, path, flags);
+}
+
 static id OkaXferDiagResponse(void) {
     UIViewController *page = gXferPage;
     UIViewController *root = KeyWindow().rootViewController;
@@ -3277,6 +3734,31 @@ static id OkaXferDiagResponse(void) {
     [d setObject:[NSNumber numberWithDouble:(gXferConnSeenAt > 0.0
               ? [NSDate timeIntervalSinceReferenceDate] - gXferConnSeenAt
               : -1.0)] forKey:@"grace"];
+
+    // v1.6.16 自证字段 —— 音频拦截与解压确认/keep-set 的事实计数。
+    // 音频三条判读：audBlk>0 = 拦截在工作；audFrame = 最近一次被拦的调用方；
+    // audCat>0 而 audBlk=0 = 只走了 category 改写那条路径。
+    [d setObject:[NSNumber numberWithInteger:gAudBlkCount] forKey:@"audBlk"];
+    [d setObject:[NSNumber numberWithInteger:gAudPassCount] forKey:@"audPass"];
+    [d setObject:[NSNumber numberWithInteger:gAudCatCount] forKey:@"audCat"];
+    __block NSString *audFrame = nil;
+    dispatch_sync(OkaSyncQueue(), ^{ audFrame = gAudLastFrame; });
+    [d setObject:(audFrame ?: @"(none)") forKey:@"audFrame"];
+    [d setObject:[NSNumber numberWithBool:gEnableBlockAudio] forKey:@"audOn"];
+    [d setObject:[NSNumber numberWithBool:gAllowHostAudio] forKey:@"audAllow"];
+    // 解压确认：extPrompt 弹的次数、extOK/extCancel 用户怎么选的、
+    // extNoPath = 确认了但没拿到原文件路径（keep-set 盲区，只能靠宽限兜底）。
+    [d setObject:[NSNumber numberWithInteger:gExtPromptCount] forKey:@"extPrompt"];
+    [d setObject:[NSNumber numberWithInteger:gExtOKCount] forKey:@"extOK"];
+    [d setObject:[NSNumber numberWithInteger:gExtCancelCount] forKey:@"extCancel"];
+    [d setObject:[NSNumber numberWithInteger:gExtNoPathCount] forKey:@"extNoPath"];
+    // keepHits = 删除被拦下的次数（应该 >0 才算"原文件真保住了"）；
+    // keepLive = 仍在保护期内的路径条数（0 = 全都过期了，不是坏了）。
+    [d setObject:[NSNumber numberWithInteger:gKeepHitCount] forKey:@"keepHits"];
+    [d setObject:[NSNumber numberWithUnsignedInteger:(unsigned long)OkaKeepLiveCount()]
+          forKey:@"keepLive"];
+    [d setObject:[NSNumber numberWithBool:gEnableArchivePrompt] forKey:@"extOn"];
+    [d setObject:[NSNumber numberWithBool:gEnableKeepArchive] forKey:@"keepOn"];
     [d setObject:(root ? NSStringFromClass([root class]) : @"(nil)") forKey:@"rootVC"];
 
     // 点击自证计数。「胶囊看得见但点不动」这类故障，只靠 ctlAlive /
@@ -3577,6 +4059,98 @@ static void OkaWiFiInit(void) {
                     }
                 }
             }
+        }
+
+        // ---- v1.6.16 A：不抢音频 ----
+        // 无条件挂（与快捷菜单同口径）：钩子内部自己看 BlockAudio /
+        // AllowHostAudio，plist 改动 respring 后照样生效；gate 住会让
+        // "关掉再开"必须重装才管用。
+        // AVAudioSession 在 AVFAudio 里，App 链了它（BNAudio/GAD），
+        // 但 tweak constructor 可能早于 framework 加载，先 dlopen 再取类。
+        {
+            Class av = NSClassFromString(@"AVAudioSession");
+            if (!av) {
+                dlopen("/System/Library/Frameworks/AVFAudio.framework/AVFAudio", RTLD_LAZY);
+                av = NSClassFromString(@"AVAudioSession");
+            }
+            if (av) {
+                HookInstanceMethod(av, @selector(setActive:error:),
+                                   (IMP)my_avSetActive, (void **)&orig_avSetActive,
+                                   "-[AVAudioSession setActive:error:]");
+                HookInstanceMethod(av, NSSelectorFromString(@"setActive:withOptions:error:"),
+                                   (IMP)my_avSetActiveOpts, (void **)&orig_avSetActiveOpts,
+                                   "-[AVAudioSession setActive:withOptions:error:]");
+                HookInstanceMethod(av, @selector(setCategory:error:),
+                                   (IMP)my_avSetCategory, (void **)&orig_avSetCategory,
+                                   "-[AVAudioSession setCategory:error:]");
+                HookInstanceMethod(av, NSSelectorFromString(@"setCategory:mode:options:error:"),
+                                   (IMP)my_avSetCategoryMode, (void **)&orig_avSetCategoryMode,
+                                   "-[AVAudioSession setCategory:mode:options:error:]");
+            }
+        }
+
+        // ---- v1.6.16 B：解压确认 + 保留原文件 ----
+        // Blinker3 是本文件从 __objc_catlist 直接读出来的分类名（挂在
+        // FilesBrowserController 上），运行期方法已并入类表，按 selector 查。
+        {
+            Class fbc16 = LookupClass(FILESBROWSER_CLASS_MANGLED,
+                                      FILESBROWSER_CLASS_SWIFT);
+            if (fbc16) {
+                // 先快照「更多」菜单的当前文件路径（无条件：拿路径这件事
+                // 与弹不弹窗无关，关掉 ArchivePrompt 时 keep-set 也还用得上）
+                HookInstanceMethod(fbc16,
+                                   NSSelectorFromString(@"beginToShowMoreViewOptionsAction"),
+                                   (IMP)my_showMoreOptions, (void **)&orig_showMoreOptions,
+                                   "-[FilesBrowserController beginToShowMoreViewOptionsAction]");
+
+                if (gEnableArchivePrompt) {
+                    HookInstanceMethod(fbc16,
+                                       NSSelectorFromString(@"handleExtractHereAction:"),
+                                       (IMP)my_extractHere, (void **)&orig_extractHere,
+                                       "-[FilesBrowserController handleExtractHereAction:]");
+                    HookInstanceMethod(fbc16,
+                                       NSSelectorFromString(@"handleExtractToAction:"),
+                                       (IMP)my_extractTo, (void **)&orig_extractTo,
+                                       "-[FilesBrowserController handleExtractToAction:]");
+                    HookInstanceMethod(fbc16,
+                                       NSSelectorFromString(@"handleExtractionAction:toDir:"),
+                                       (IMP)my_extraction, (void **)&orig_extraction,
+                                       "-[FilesBrowserController handleExtractionAction:toDir:]");
+                }
+
+                // 显式删除撤保护（无条件：关掉 KeepArchive 时它是空操作）
+                HookInstanceMethod(fbc16, NSSelectorFromString(@"handleDeleteAction:"),
+                                   (IMP)my_handleDelete, (void **)&orig_handleDelete,
+                                   "-[FilesBrowserController handleDeleteAction:]");
+                HookInstanceMethod(fbc16, NSSelectorFromString(@"fileDeleteAction:"),
+                                   (IMP)my_fileDelete, (void **)&orig_fileDelete,
+                                   "-[FilesBrowserController fileDeleteAction:]");
+            }
+
+            Class fsc16 = LookupClass(@"_TtC7Blinker28FilesPathSelectionCordinator",
+                                      @"Blinker.FilesPathSelectionCordinator");
+            if (fsc16 && gEnableArchivePrompt) {
+                HookInstanceMethod(fsc16, NSSelectorFromString(@"fileExtractToAction:"),
+                                   (IMP)my_fscExtractTo, (void **)&orig_fscExtractTo,
+                                   "-[FilesPathSelectionCordinator fileExtractToAction:]");
+            }
+        }
+
+        // ---- v1.6.16 B2：删除通道拦 keep-set ----
+        // NSFileManager 两个 remove（Swift FileManager.removeItem 的桥接落点）
+        // + libc unlink/unlinkat 兜底。gEnableKeepArchive=NO 时不挂。
+        if (gEnableKeepArchive) {
+            Class nsfm = [NSFileManager class];
+            HookInstanceMethod(nsfm, @selector(removeItemAtPath:error:),
+                               (IMP)my_nsfm_removePath, (void **)&orig_nsfm_removePath,
+                               "-[NSFileManager removeItemAtPath:error:]");
+            HookInstanceMethod(nsfm, @selector(removeItemAtURL:error:),
+                               (IMP)my_nsfm_removeURL, (void **)&orig_nsfm_removeURL,
+                               "-[NSFileManager removeItemAtURL:error:]");
+            void *su = dlsym(RTLD_DEFAULT, "unlink");
+            if (su) MSHookFunction(su, (void *)my_unlink, (void **)&orig_unlink);
+            void *sua = dlsym(RTLD_DEFAULT, "unlinkat");
+            if (sua) MSHookFunction(sua, (void *)my_unlinkat, (void **)&orig_unlinkat);
         }
 
         // ---- 3: 电脑网页端增强（v1.1.0） ----

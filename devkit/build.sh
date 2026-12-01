@@ -202,6 +202,35 @@ if ! python3 "$ROOT/devkit/check-shortcut-clear.py" "$ROOT/Tweak.xm"; then
 fi
 echo "✓ v1.6.4 快捷菜单：关开关主动摘除自己那条 / 保留他人项 / hook 无条件挂载"
 
+# ---------- 4-0e) v1.6.16 用户增强闸门（不抢音频 + 解压先问/留原件） ----------
+# 用户两条原话需求：「不想一进它其他 app 播放的音频就停止」「点压缩包给个
+#   是否解压的提示，解压了也不要删除我的原文件」。两条的失效形态全是静默的
+#   （钩子没挂上 / keep-set 没放路径 / 删除少拦一条通道），判据必须成对：
+#   源码结构 + 破坏反证。反证套件 selftest-v1616.py：13 个破坏样本逐个断言
+#   **目标判据键**变红（不只要求"返回 1"——那样放过误伤与假绿）。
+if ! python3 "$ROOT/devkit/check-v1616-audio.py" "$ROOT/Tweak.xm"; then
+  echo "✗ v1.6.16 音频闸门未通过（进 App 仍会抢音频 / 开关是装饰 / 注册被 gate）"
+  exit 1
+fi
+if ! python3 "$ROOT/devkit/check-v1616-archive.py" "$ROOT/Tweak.xm"; then
+  echo "✗ v1.6.16 解压闸门未通过（照旧直解压直删 / 弹窗是摆设 / keep-set 漏路径）"
+  exit 1
+fi
+if ! python3 "$ROOT/devkit/selftest-v1616.py" "$ROOT/Tweak.xm"; then
+  echo "✗ v1.6.16 反证未过（良性误报 / 破坏样本没让对应判据变红 / 磁盘文件被改动）"
+  exit 1
+fi
+echo "✓ v1.6.16 用户增强：音频四钩+假装成功+Ambient降级+双开关；解压四入口+确认弹窗+keep-set三通道+显式删除撤销（13 破坏反证通过）"
+
+# dylib 侧指纹：新功能的 selector / 类名必须进产物。
+# ObjC selector 走 __objc_methname → __cstring，grep -a 可查。
+for sym in "AVAudioSession" "handleExtractHereAction:" "handleExtractionAction:toDir:" \
+           "fileExtractToAction:" "removeItemAtPath:error:" "beginToShowMoreViewOptionsAction"; do
+  grep -aq "$sym" "$BUILD/$NAME.dylib" \
+    || { echo "✗ dylib 缺 ${sym}（v1.6.16 对应功能会静默失效）"; exit 1; }
+done
+echo "✓ v1.6.16 dylib 指纹齐全（音频类名 / 解压 action / 删除通道 selector）"
+
 # ---------- 4-0b) v1.6.10 桌面动态图标防回流（防呆判据） ----------
 # 正向闸门（check-icon-switch.py / selftest-icon-gate.py）随功能移除
 #   一并删除；守住「不再回来」的负向判据在 2b) 段（源码 + 产物 + 反证）。
@@ -347,16 +376,35 @@ done
 #   只要走桌面快捷方式开启就永远关不掉，会抢占音频会话、持续解码耗电。
 #   发布说明写了"已撤掉"，代码里没撤，属于我自己的缺陷。
 #
-#   所以闸门必须反过来守：AVAudio* 一旦重新出现在 dylib 里，就说明这段死代码
-#   又回来了。这条比正向闸门更有价值 —— 它守的是"不要"而不是"要有"。
-for sym in AVAudioPlayer AVAudioSession setNumberOfLoops:; do
-  if grep -aq "$sym" "$BUILD/$NAME.dylib"; then
-    echo "✗ dylib 含 ${sym}：静音音频保活已被移除（v1.6.0），它不该再出现"
-    echo "  排查：Tweak.xm 里是否又加回了 background keep-alive（v1.4.2 的残留缺陷）"
-    exit 1
-  fi
-done
-echo "✓ 已确认无静音音频保活残留"
+#   所以闸门必须反过来守：那段死代码的**专属指纹**一旦重新出现在 dylib 里，
+#   就说明它又回来了。这条比正向闸门更有价值 —— 它守的是"不要"而不是"要有"。
+#
+# ★ v1.6.16 口径调整（不是放宽，是改精确）：
+#   用户新需求「进 App 不抢音频」的实现方式恰恰是 hook AVAudioSession
+#   （setActive:YES 一律拦 / setCategory: 降级 Ambient）—— 类名字符串
+#   **必须**能进产物。原来把 AVAudioSession 也禁掉，等于新功能和旧闸门
+#   二选一，那条禁令的立论（"出现 AVAudio* = 保活回来"）已经失效。
+#   改成正守保活那套用法的四个专属指纹：
+#     · AVAudioPlayer       —— 保活当年用来播 0 音量 mp3 的播放器；
+#                              "拦音频"这个功能不需要播放器。
+#     · setNumberOfLoops:   —— 保活靠 -1 无限循环钉住进程；拦音频不碰循环。
+#     · setVolume:          —— 保活设 0 音量的调用；拦音频不碰音量。
+#     · Happy Dreams.mp3    —— 保活当年播的 App 内置素材名；拦音频不播任何素材。
+#   这四条与「hook 会话策略」互不相交：谁把本段删了、换回静音循环播放，
+#   四条必现，闸门照样红。删成空列表才是把守卫变摆设 —— 不做。
+# 判据外置成 devkit/check-keepalive.py（同 4a-5 纪律：heredoc 里的判据
+# 没法被自测注入破坏样本反证）。反证见 devkit/selftest-keepalive.py：
+# 干净样本放过 + 四个专属指纹逐个变红 + 「仅 AVAudioSession 类名」按
+# v1.6.16 口径放过。
+python3 "$ROOT/devkit/check-keepalive.py" "$BUILD/$NAME.dylib" \
+  || { echo "✗ dylib 含静音音频保活指纹（v1.6.0 已移除，不该再出现）"
+       echo "  排查：Tweak.xm 里是否又加回了 background keep-alive（v1.4.2 的残留缺陷）"
+       echo "  注意：v1.6.16 起 AVAudioSession 类名本身是允许的（拦音频功能要用），"
+       echo "        禁的是保活四个专属指纹（播放器/循环/音量/素材名），别再把类名加回禁令。"
+       exit 1; }
+python3 "$ROOT/devkit/selftest-keepalive.py" \
+  || { echo "✗ 保活闸门反证未过（干净误报 / 指纹没变红 / 口径样本被误杀）"; exit 1; }
+echo "✓ 已确认无静音音频保活残留（4 专属指纹 + 反证通过）"
 
 # Swift weak 读取（outlet 全靠它，缺了就是 outlet 全 nil）
 # ★ 这个串只在 dlsym 的实参里出现一次。若哪天改成 RTLD_NEXT 或换成符号常量，

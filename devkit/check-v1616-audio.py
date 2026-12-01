@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""v1.6.16 用户增强一（不抢音频）源码闸门。
+
+用法：python3 devkit/check-v1616-audio.py <Tweak.xm>
+退出码 0 = 通过；1 = 有判据未满足；2 = 判据自身不可信（剥注释器自证失败）。
+
+判据盯的不是「AVAudioSession 这几个字出现过」，而是**会让功能静默失效**的
+几种形态（全部来自这个功能自己的失效面）：
+
+  A1 K_AUD_HOOKS   四个钩子真的注册了（setActive: 两条 + setCategory: 两条）。
+                   只写 my_ 函数不注册 = 一个字节都不生效，界面零变化。
+  A2 K_AUD_BLOCK   setActive:YES 的拦截路径必须是「返回 YES 假装成功」，
+                   不能是「调用原实现」或「返回 NO」——返回 NO 会让宿主
+                   以为激活失败并重试/报错，返回 YES 且不进原实现才既不
+                   打断别人也不惊动宿主。
+  A3 K_AUD_CATEGORY  category 改写目标必须是 Ambient（kOkaQuietCategory
+                   的值就是 @"AVAudioSessionCategoryAmbient"）。改成
+                   「直接 return orig 不改写」= Playback 照旧打断别人。
+  A4 K_AUD_PREFS   BlockAudio / AllowHostAudio 两个偏好真的读进了全局变量
+                   —— 读都不读，plist 里写什么都没有，开关是装饰。
+  A5 K_AUD_UNGATED 注册处不能包在 if (gEnableBlockAudio) 里。教训同
+                   v1.6.5 快捷菜单：gate 住注册，用户关掉再开必须重装才生效。
+
+每条判据都写了「破坏后应该怎样变红」，由 selftest-v1616.py 逐条注入反证。
+"""
+import importlib.util
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load_stripper():
+    """复用 check-nolog.py 的剥注释状态机 —— 写两份必然漂移，
+    而判据漂移的后果是"注释当代码"或"代码当注释"两类假红/假绿。"""
+    spec = importlib.util.spec_from_file_location(
+        "check_nolog", os.path.join(HERE, "check-nolog.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.strip_comments
+
+
+strip_comments = _load_stripper()
+
+K_AUD_HOOKS = "audHooks"
+K_AUD_BLOCK = "audBlock"
+K_AUD_CATEGORY = "audCategory"
+K_AUD_PREFS = "audPrefs"
+K_AUD_UNGATED = "audUngated"
+
+
+def _fn_body(code, signature):
+    """按'函数定义形式'取函数体（不裸 find 函数名）：从 signature 后的
+    第一个 { 起做花括号配对，字符串/字符/注释内容里的括号不计。"""
+    i = code.find(signature)
+    if i < 0:
+        return None
+    j = code.find("{", i)
+    if j < 0:
+        return None
+    depth = 0
+    k = j
+    n = len(code)
+    while k < n:
+        c = code[k]
+        if c in "\"'":
+            k += 1
+            while k < n:
+                if code[k] == "\\":
+                    k += 2
+                    continue
+                if code[k] == c:
+                    k += 1
+                    break
+                k += 1
+            continue
+        if c == "/" and k + 1 < n and code[k + 1] == "/":
+            e = code.find("\n", k)
+            k = n if e < 0 else e
+            continue
+        if c == "/" and k + 1 < n and code[k + 1] == "*":
+            e = code.find("*/", k + 2)
+            k = n if e < 0 else e + 2
+            continue
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth == 0:
+                return code[j:k + 1]
+        k += 1
+    return None
+
+
+def run(code):
+    fails = []
+    notes = []
+
+    def bad(key, msg):
+        if key not in fails:
+            fails.append(key)
+            notes.append("[%s] %s" % (key, msg))
+
+    # ---- A1 四个钩子注册 ----
+    for sel in ("setActive:error:", "setActive:withOptions:error:",
+                "setCategory:error:", "setCategory:mode:options:error:"):
+        pat = 'HookInstanceMethod(av, @selector(%s)' % sel
+        if pat not in code:
+            alt = 'HookInstanceMethod(av, NSSelectorFromString(@"%s")' % sel
+            if alt not in code:
+                bad(K_AUD_HOOKS,
+                    "AVAudioSession 没注册 %s：不抢音频的功能少一条路，" % sel +
+                    "宿主换成另一个 SDK 调用形态时就漏拦。")
+    # 类查找本身也要在（NSClassFromString(@"AVAudioSession")）
+    if 'NSClassFromString(@"AVAudioSession")' not in code:
+        bad(K_AUD_HOOKS, "没有 NSClassFromString(@\"AVAudioSession\") 取类：钩子挂不上去。")
+
+    # ---- A2 setActive:YES 拦截 = 返回 YES 不进原实现 ----
+    body = _fn_body(code, "static BOOL my_avSetActive(")
+    if body is None:
+        bad(K_AUD_BLOCK, "找不到 my_avSetActive 函数体：拦截逻辑没落地。")
+    else:
+        if "return YES;" not in body:
+            bad(K_AUD_BLOCK,
+                "my_avSetActive 里没有 `return YES;`：拦截路径没有'假装成功'，"
+                "宿主要么看到失败而重试报错，要么音频仍旧被激活。")
+        if "orig_avSetActive(self, _cmd, active, err);" not in body:
+            bad(K_AUD_BLOCK, "my_avSetActive 丢了原实现调用：放行路径（deactivate/AllowHostAudio）会失效。")
+        if "gAllowHostAudio" not in body:
+            bad(K_AUD_BLOCK, "my_avSetActive 不读 AllowHostAudio：用户没有任何放行宿主音频的口子。")
+    # withOptions 变体同口径（单独判：它是第二条真实调用路径）
+    body2 = _fn_body(code, "static BOOL my_avSetActiveOpts(")
+    if body2 is None:
+        bad(K_AUD_BLOCK, "找不到 my_avSetActiveOpts 函数体：setActive:withOptions:error: 路线没人拦。")
+    else:
+        if "return YES;" not in body2 or "orig_avSetActiveOpts(" not in body2:
+            bad(K_AUD_BLOCK, "my_avSetActiveOpts 的拦截/放行路径不完整（缺 return YES 或缺原实现调用）。")
+
+    # ---- A3 category 改写目标必须是 Ambient ----
+    if not re.search(r'static NSString \*const kOkaQuietCategory\s*=\s*@"AVAudioSessionCategoryAmbient";', code):
+        bad(K_AUD_CATEGORY, "kOkaQuietCategory 没有定义成 AVAudioSessionCategoryAmbient：改写目标不对。")
+    for fn in ("my_avSetCategory", "my_avSetCategoryMode"):
+        body = _fn_body(code, "static BOOL %s(" % fn)
+        if body is None:
+            bad(K_AUD_CATEGORY, "找不到 %s 函数体。" % fn)
+        elif "kOkaQuietCategory" not in body:
+            bad(K_AUD_CATEGORY,
+                "%s 没有把 loud category 改写成 kOkaQuietCategory：Playback 照旧打断别人。" % fn)
+    if "OkaIsLoudCategory" not in code:
+        bad(K_AUD_CATEGORY, "缺 OkaIsLoudCategory：哪些 category 需要降级没有判据。")
+
+    # ---- A4 两个偏好读进全局 ----
+    for key, var in (("BlockAudio", "gEnableBlockAudio"),
+                     ("AllowHostAudio", "gAllowHostAudio")):
+        if not re.search(r'd\[@"%s"\]\s*\)\s*%s\s*=' % (re.escape(key), re.escape(var)), code):
+            bad(K_AUD_PREFS,
+                "LoadPrefs 没读 %s 到 %s：plist 里写什么都没有，开关是装饰。" % (key, var))
+
+    # ---- A5 注册不能 gate 住 ----
+    reg_pos = code.find("HookInstanceMethod(av, @selector(setActive:error:),")
+    if reg_pos < 0:
+        pass  # A1 已报
+    else:
+        window = code[max(0, reg_pos - 1200):reg_pos]
+        if re.search(r"if\s*\(\s*gEnableBlockAudio\s*\)", window):
+            bad(K_AUD_UNGATED,
+                "音频钩子注册被包在 if (gEnableBlockAudio) 里：关掉再开必须重装才生效"
+                "（v1.6.5 快捷菜单同款教训）。")
+
+    return fails, notes
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.stderr.write(__doc__)
+        return 2
+    raw = open(sys.argv[1], encoding="utf-8").read()
+    code = strip_comments(raw)
+    fails, notes = run(code)
+    for n in notes:
+        sys.stderr.write("  ✗ %s\n" % n)
+    if fails:
+        sys.stderr.write("✗ v1.6.16 音频闸门未通过（%d 项）\n" % len(fails))
+        return 1
+    sys.stdout.write("✓ v1.6.16 音频：四钩注册 / 假装成功 / Ambient 降级 / 偏好双开关 / 注册不 gate\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

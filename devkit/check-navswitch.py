@@ -236,10 +236,52 @@ def check(src: str):
 
     # ---- ① 必须真的用文件列表页那个宏去查类 ---------------------------
     # 「宏定义了」不等于「宏被用了」；查错类 = 界面上什么都不出现。
-    if not re.search(r"LookupClass\s*\(\s*FILESBROWSER_CLASS_MANGLED\b", code):
-        bad(K_MOUNT_CLASS,
-            "没有用 FILESBROWSER_CLASS_MANGLED 去查类：开关挂不到文件列表页上，"
-            "界面上不会出现任何东西，也不会报错。")
+    #
+    # ★ v1.6.16 收紧（这是一次真实假绿的修复，不是形式化）：
+    #   旧判据是「文件里出现过 LookupClass(FILESBROWSER_CLASS_MANGLED」的
+    #   全局匹配。v1.6.16 新增了解压确认钩子，文件里出现**第二处**同类查类
+    #   （变量名 fbc16）。此后把开关挂载那处改成别的控制器，全局匹配仍靠
+    #   fbc16 命中 —— 判据恒 PASS，破坏样本（「挂到错误的控制器上」）不再
+    #   变红，闸门沦为装饰。
+    #   新判据锁到**结构**：my_fbcViewDidLoad / my_fbcViewWillAppear 的注册
+    #   调用点，其类变量最近的赋值必须来自 LookupClass(FILESBROWSER_CLASS_MANGLED)。
+    #   解析不出来也判红（fail-closed）：证明不了挂在正确的类上，就是缺陷；
+    #   重构改了写法时按报错更新本判据，不让它静默放行。
+    for anchor_imp in ("my_fbcViewDidLoad", "my_fbcViewWillAppear"):
+        ipos = code.find("(IMP)%s," % anchor_imp)
+        if ipos < 0:
+            bad(K_MOUNT_CLASS,
+                "找不到 %s 的注册调用点：开关不会挂载，界面上什么都不会出现，"
+                "也不会报错。" % anchor_imp)
+            continue
+        seg = code[:ipos]
+        hk = seg.rfind("HookInstanceMethod(")
+        if hk < 0:
+            bad(K_MOUNT_CLASS,
+                "%s 的注册不在 HookInstanceMethod 调用里，无法确认挂到哪个类。"
+                % anchor_imp)
+            continue
+        rest = seg[hk + len("HookInstanceMethod("):]
+        mvar = re.match(r"\s*(\w+)\s*,", rest)
+        if not mvar:
+            bad(K_MOUNT_CLASS,
+                "解析不出 %s 注册用的类变量名（HookInstanceMethod 首参不是变量）："
+                "无法确认类来源。" % anchor_imp)
+            continue
+        var = mvar.group(1)
+        # 取该变量**位置最近**的一次赋值（避免更早的同名赋值蒙混）
+        pat_assign = re.compile(
+            r"Class\s+%s\s*=\s*LookupClass\s*\(\s*(\w+)" % re.escape(var))
+        last = None
+        for mm in pat_assign.finditer(code):
+            if mm.start() < ipos:
+                last = mm
+        if last is None or last.group(1) != "FILESBROWSER_CLASS_MANGLED":
+            bad(K_MOUNT_CLASS,
+                "挂 %s 的类变量 `%s` 不是来自 "
+                "LookupClass(FILESBROWSER_CLASS_MANGLED, ...)："
+                "开关会挂到别的类上（或根本不挂），界面上不会出现任何东西，"
+                "也不会报错。" % (anchor_imp, var))
 
     # ---- ② 类名必须是 mangled 形式 -------------------------------------
     # Swift 类在 ObjC 运行时的注册名就是 mangled；Blinker.FilesBrowserController
