@@ -751,6 +751,16 @@ sh devkit/build.sh arm64  iphoneos-arm    1.2.0   # 传统 rootful
 3. **`-fobjc-exceptions` 与 `<dispatch/dispatch.h>`。** Theos 有 `prefix.pch`
    兜底，`xcrun clang` 单文件直接编没有，`@try/@catch` 与 `dispatch_after` 会报错。
 
+3.5. **结构体成员名是判据级事实，凭印象写必炸（v1.6.16）。** `OkaFrameDesc`
+   里写 `info.dli_sbase` 描述 dladdr 帧，本机没有 clang 编不出来，**CI macOS
+   runner 首跑三个 job 全红**：`no member named 'dli_sbase' in 'struct dl_info'`。
+   `struct dl_info` 的真实成员只有 `dli_fname` / `dli_fbase` / `dli_sname` /
+   `dli_saddr` 四个。教训与用户 memory 里的老原则同源：**字段名 / 签名 / ABI
+   只能由权威来源判定，不能由生成者的声明或印象判定**——本地静态审查漏掉的
+   这一类（编译期才现形），就是 CI 存在的意义。修法：`dli_sname` 非空用
+   `dli_saddr` 算符号内偏移，为空退化到 image 基址 `dli_fbase`；并全局 grep
+   过 `dli_*` 六处引用确认只剩合法字段。
+
 4. **`DEBIAN/` 绝不能进 `data.tar`。** dpkg 只从 `control.tar` 读控制文件。
    若 `data.tar` 里带 `./DEBIAN/postinst`，会解到根目录的 `/DEBIAN`——
    rootless 上 `/` 只读 → 解包失败 → **整个包装不上**。（已由 `mkdeb.sh` 剪枝 + 闸门守住。）
@@ -816,10 +826,10 @@ sh devkit/build.sh arm64  iphoneos-arm    1.2.0   # 传统 rootful
 | （`build.sh` 4-0c3 段）版本号一致性 | `OKA_BUILD_TAG` 必须等于 `v${VERSION}`，且该串必须真的编进 dylib。设置面板「插件版本」行显示的正是它，README 排错表也让人按它核对装的是哪一版。v1.6.12 首轮就是漏改这一行，产物里仍是 `v1.6.11`——功能是新的、版本号是旧的，比不显示更误导人 | `build.sh` 内（无独立脚本，因为它要读 `$VERSION`） |
 | `devkit/check-dylib-fingerprint.py` | v1.6.11 产物层指纹：dylib 里必须有 mangled 类名、`okaApplyState` selector 与四个状态文案。**中文文案按 UTF-16LE 找**——ObjC 的 `@"未开启"` 在 Mach-O 里就是 UTF-16LE，用 `grep -a 未开启`（UTF-8 字节）必然找不到；而 macOS 自带 BSD grep 没有 `-P` 不能按字节匹配。要求 `okaApplyState` 存在是为了排除「文案写进死数组、没人渲染」 | `build.sh` 内 |
 | `devkit/selftest-dylib-fingerprint.py` | 上面那个指纹判据的反证，用构造的假 dylib（不需要 iOS SDK）：2 良性（UTF-16LE / UTF-8 两种编码）+ 6 破坏（缺一个文案 / 近形字替换 / 缺 selector / 缺 mangled 名 / 空文件 / 文件不存在），每个破坏样本的失败理由必须各不相同 | CI 的 Nav switch gate；本地可跑 |
-| `devkit/check-v1616-audio.py` | v1.6.16 音频拦截闸门，5 条判据：四个 `AVAudioSession` 钩必须真注册（`setActive:` / `setActive:withOptions:` / `setCategory:` / `setCategory:mode:`）且注册前 `dlopen` AVFAudio、注册**不得**包在 `if (gEnableBlockAudio)` 里（gate 会让钩子在「恰好关着」时消失，下一次打开即失效）；`setActive:YES` 必须 `return YES` 假装成功、且原实现仍在放行分支被调用（拦死了放行就是死代码）；放行判据必须读 `AllowHostAudio`；Playback / SoloAmbient / PlayAndRecord 必须在两个 setCategory 钩的函数体里被改写为 `Ambient`；两个偏好键必须读进全局。反证见 `selftest-v1616.py` | `build.sh` 内（4-0e 段）；CI 的 v1.6.16 gate 同代码 |
-| `devkit/check-v1616-archive.py` | v1.6.16 解压确认 + 原件保留闸门，8 条判据：四个解压入口必须真注册且按**结构判据**认类（`my_extractHere` / `my_fscExtractTo` 的类变量必须回溯到 `FILESBROWSER_CLASS_MANGLED` / `_TtC7Blinker28FilesPathSelectionCordinator`，不是裸 `find` 字符串）；必须有确认弹窗（`UIAlertController` + 「解压」action + `Cancel` 样式）；`OkaKeepAdd(path)` 必须**先于** `if (p) p();`（放进 keep-set 再放行解压，顺序反了会漏保）；删除三通道必须齐（NSFileManager 两个 remove + `dlsym` 取 unlink/unlinkat）且四个函数体都判 `OkaKeepHit`；两个显式删除钩必须先 `OkaKeepRemove` 再走原版（拦用户自己要删 = 插件的 bug）；两个偏好键必须读进全局；`OkaKeepHit` 命中必须写 TTL 续期、宽限放行必须含 `OkaKeepAdd`（续期缺失 = 长链路解压漏保） | `build.sh` 内（4-0e 段）；CI 的 v1.6.16 gate 同代码 |
+| `devkit/check-v1616-audio.py` | v1.6.16 音频拦截闸门，5 条判据：四个 `AVAudioSession` 钩必须真注册（`setActive:` / `setActive:withOptions:` / `setCategory:` / `setCategory:mode:`）且注册前 `dlopen` AVFAudio、注册**不得**包在 `if (gEnableBlockAudio)` 里（gate 会让钩子在「恰好关着」时消失，下一次打开即失效）；`setActive:YES` 必须 `return YES` 假装成功、且原实现仍在放行分支被调用（拦死了放行就是死代码）；放行判据必须读 `AllowHostAudio`；Playback / SoloAmbient / PlayAndRecord 必须在两个 setCategory 钩的函数体里被改写为 `Ambient`；两个偏好键必须读进全局。反证见 `selftest-v1616.py` | `build.sh` 4-0e 段，随 Build 步骤执行（无同名独立 CI step，Build 绿即判据全跑过） |
+| `devkit/check-v1616-archive.py` | v1.6.16 解压确认 + 原件保留闸门，8 条判据：四个解压入口必须真注册且按**结构判据**认类（`my_extractHere` / `my_fscExtractTo` 的类变量必须回溯到 `FILESBROWSER_CLASS_MANGLED` / `_TtC7Blinker28FilesPathSelectionCordinator`，不是裸 `find` 字符串）；必须有确认弹窗（`UIAlertController` + 「解压」action + `Cancel` 样式）；`OkaKeepAdd(path)` 必须**先于** `if (p) p();`（放进 keep-set 再放行解压，顺序反了会漏保）；删除三通道必须齐（NSFileManager 两个 remove + `dlsym` 取 unlink/unlinkat）且四个函数体都判 `OkaKeepHit`；两个显式删除钩必须先 `OkaKeepRemove` 再走原版（拦用户自己要删 = 插件的 bug）；两个偏好键必须读进全局；`OkaKeepHit` 命中必须写 TTL 续期、宽限放行必须含 `OkaKeepAdd`（续期缺失 = 长链路解压漏保） | `build.sh` 4-0e 段，随 Build 步骤执行 |
 | `devkit/selftest-v1616.py` | 上面两条闸门的反证：13 个破坏样本每个都要求**对应判据键精确变红**（如「拦截返回 NO」「unlink 符号名写错」「解压挂到错误的控制器上」「keep 续期删掉」），+ 3 个良性扰动不误报 + 磁盘 sha256 前后一致。实测 13/13 精确命中 | CI 的 v1.6.16 gate；本地可跑 |
-| `devkit/check-keepalive.py` + `selftest-keepalive.py` | v1.6.16 起外置的**音频保活负向闸门**（v1.6.0 起产物已无保活链，防回流）：只盯四个保活专属指纹——`AVAudioPlayer` / `setNumberOfLoops:` / `setVolume:` / `Happy Dreams.mp3`。**不**把 `AVAudioSession` 类名列入禁用（功能 7 拦音频必须引用它，v1.6.16 之前那版笼统清单会误杀新功能——假 FAIL 比漏报更能把人带偏）。反证：干净放过 + 4 指纹逐个变红 + AVAudioSession 类名按新口径放过 | `build.sh` 内（4-0e 段前）；CI 的 v1.6.16 gate 同代码 |
+| `devkit/check-keepalive.py` + `selftest-keepalive.py` | v1.6.16 起外置的**音频保活负向闸门**（v1.6.0 起产物已无保活链，防回流）：只盯四个保活专属指纹——`AVAudioPlayer` / `setNumberOfLoops:` / `setVolume:` / `Happy Dreams.mp3`。**不**把 `AVAudioSession` 类名列入禁用（功能 7 拦音频必须引用它，v1.6.16 之前那版笼统清单会误杀新功能——假 FAIL 比漏报更能把人带偏）。反证：干净放过 + 4 指纹逐个变红 + AVAudioSession 类名按新口径放过 | `build.sh` dylib 产出后段，随 Build 步骤执行 |
 | `node --check web/oka-wifi.js` | 用真实 JS 解析器验语法（不是正则数括号）；runner 缺 node 时**明确报错**，不静默跳过 | CI 的 Web assets gate；本地可跑 |（不是正则数括号）；runner 缺 node 时**明确报错**，不静默跳过 | CI 的 Web assets gate |
 
 `build.sh` 里还有一层**网页交互指纹闸门**（v1.1.5 起逐版扩充）：要求 JS 里出现一组关键符号名
@@ -988,7 +998,7 @@ v1.1.3 起插件**不输出任何系统日志**，所以判据一律看功能表
 
 ## 五、已知限制（如实说明）
 
-1. **编译环境是 macOS，本机（Windows）无法验证真实编译。** 代码做了静态审查（括号平衡、函数定义顺序、函数指针签名与赋值、ARC 桥接配对、格式串类型）。本机已用「桩替换 `xcrun`」把 `build.sh` 三个变体从编译一路跑到打包全部 `exit=0`，并在本地用 `verify-deb.py` 把三个 deb 的 C1~C13 全部跑通；`shell` 语法、打包链路、校验判据的正反方向都已实测（v1.6.13 另跑了装期脚本仿真树：100 个 App 的容器树下新旧写法行为一致、宿主识别正确、退出码 0）。但**真正的 `clang` 编译与 `codesign` 只能在 macOS 上发生**——桩产出的 dylib 不是可运行代码，本地 deb 也**不能装到手机上**。唯一可交付产物必须来自 CI。
+1. **编译环境是 macOS，本机（Windows）无法验证真实编译。** 代码做了静态审查（括号平衡、函数定义顺序、函数指针签名与赋值、ARC 桥接配对、格式串类型）。本机已用「桩替换 `xcrun`」把 `build.sh` 三个变体从编译一路跑到打包全部 `exit=0`，并在本地用 `verify-deb.py` 把三个 deb 的 C1~C13 全部跑通；`shell` 语法、打包链路、校验判据的正反方向都已实测（v1.6.13 另跑了装期脚本仿真树：100 个 App 的容器树下新旧写法行为一致、宿主识别正确、退出码 0）。但**真正的 `clang` 编译与 `codesign` 只能在 macOS 上发生**——桩产出的 dylib 不是可运行代码，本地 deb 也**不能装到手机上**。唯一可交付产物必须来自 CI。v1.6.16 的 `dli_sbase`（不存在的 `dl_info` 成员）就是这么被抓出来的：本机全绿、CI 三 job 全红——「本机通过」从来不是「产物可用」的证据。
 2. **没有后台保活，切后台端口可能失效。** 早期设想的「`AVAudioSession` Playback + 静音音频循环钉住进程」方案现行构建**不装载**（负向闸门 `devkit/check-keepalive.py` 防回流：源码与 dylib 都不得再出现 `AVAudioPlayer` / `setNumberOfLoops:` / `setVolume:` / `Happy Dreams.mp3` 四个保活专属指纹）。代价如实说明：切后台后进程若被系统挂起，端口即断、电脑网页打不开，回前台即恢复；开着传输放着不管时的假死由功能 5（v1.6.7 起 45s 回环探活 + 自动重放）兜底。
 3. **`_GCDWebServerGetPrimaryIPAddress` 靠符号名 hook。** 若 App 换 GCDWebServer 版本或静态链接，符号可能找不到。这层失效**不影响 v1.0.2 的主力修复**（`serverURL` 是 ObjC 方法 hook）；只有 `GCDWebServer` 类本身找不到时才会退化到 UI 层写回。功能 2a 与功能 1 始终不受影响。
 4. **地址优先级是启发式。** `bridge* > en* > pdp_ip*` 覆盖了绝大多数场景；若你同时开了 VPN 且 VPN 也建了 `bridge` 接口，可能选错；此时界面上显示的地址会不是热点网段，只能从地址本身判断（v1.1.3 起不再输出接口打分日志）。
