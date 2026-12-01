@@ -3346,10 +3346,14 @@ static NSString *OkaFrameDesc(void) {
     memset(&info, 0, sizeof(info));
     if (ra && dladdr(ra, &info) && info.dli_fname) {
         const char *base = strrchr(info.dli_fname, '/');
-        const char *sym  = info.dli_sname ? info.dli_sname : "";
-        return [NSString stringWithFormat:@"%s %s+%#lx",
-                base ? base + 1 : info.dli_fname, sym,
-                (unsigned long)((char *)ra - (char *)info.dli_sbase)];
+        if (info.dli_sname) {
+            return [NSString stringWithFormat:@"%s %s+%#lx",
+                    base ? base + 1 : info.dli_fname, info.dli_sname,
+                    (unsigned long)((char *)ra - (char *)info.dli_saddr)];
+        }
+        return [NSString stringWithFormat:@"%s +%#lx",
+                base ? base + 1 : info.dli_fname,
+                (unsigned long)((char *)ra - (char *)info.dli_fbase)];
     }
     return @"(unknown)";
 }
