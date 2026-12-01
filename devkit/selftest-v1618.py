@@ -56,8 +56,13 @@ INJECTIONS = [
      "    }\n    orig_mzStart(self, _cmd);"),
     # ivar 偏移硬编码：换编译选项后静默写到别处
     ("引擎：ivar 偏移硬编码", ENG.K_ENG_UNLINK,
-     "uint8_t *raw = (uint8_t *)(void *)op + ivar_getOffset(iv);",
-     "uint8_t *raw = (uint8_t *)(void *)op + 0x3000;"),
+     "uint8_t *raw = (uint8_t *)(__bridge void *)op + ivar_getOffset(iv);",
+     "uint8_t *raw = (uint8_t *)(__bridge void *)op + 0x3000;"),
+    # id→void* 漏 __bridge：v1.6.18 首轮 CI 三 job 全红的真实形态
+    # （ARC compile error，本机无 clang 编不出来，静态闸门唯一防线）
+    ("引擎：id 转 void* 漏 __bridge", ENG.K_ENG_UNLINK,
+     "uint8_t *raw = (uint8_t *)(__bridge void *)op + ivar_getOffset(iv);",
+     "uint8_t *raw = (uint8_t *)(void *)op + ivar_getOffset(iv);"),
     # ivar 名写错：置的不是删原文件那个开关
     ("引擎：ivar 名写错", ENG.K_ENG_UNLINK,
      'class_getInstanceVariable(object_getClass(op), "unlinkOnSuccess")',

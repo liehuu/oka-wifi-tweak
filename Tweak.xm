@@ -3757,7 +3757,7 @@ static BOOL OkaForceNoUnlink(id op) {
     if (!op) return NO;
     Ivar iv = class_getInstanceVariable(object_getClass(op), "unlinkOnSuccess");
     if (!iv) return NO;
-    uint8_t *raw = (uint8_t *)(void *)op + ivar_getOffset(iv);
+    uint8_t *raw = (uint8_t *)(__bridge void *)op + ivar_getOffset(iv);
     if (*raw) {
         *raw = 0;
         dispatch_sync(OkaSyncQueue(), ^{ gEngUnlinkOffCount++; });

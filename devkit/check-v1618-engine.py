@@ -22,7 +22,9 @@ v1.6.17 装机复测的教训：五条 UI 钩注册齐全、CI 全绿、用户�
                     （类名尾笔多点一个 X 也会过），必须全等。
   X12 K_ENG_UNLINK   OkaForceNoUnlink 必须按 ivar_getOffset 写
                     "unlinkOnSuccess"，且 start/main 两个钩都调它。
-                    删原文件的根因开关，漏置 = 原文件照删。
+                    删原文件的根因开关，漏置 = 原文件照删；
+                    id→void * 必须 (__bridge void *)——裸 cast 在
+                    ARC 下是 compile error（首轮 CI 三 job 实测）。
   X13 K_ENG_GRID    网格点选钩必须按 cell.fileName 扩展名判定压缩包才弹
                     窗，且非压缩包/拿不到名字必须原样放行 —— 不判定 =
                     点图片视频也弹「是否解压」，是插件的 bug。
@@ -135,6 +137,13 @@ def run(code):
             bad(K_ENG_UNLINK, "OkaForceNoUnlink 没用 ivar_getOffset 取偏移：硬编码偏移会在换编译选项后静默失效。")
         if not re.search(r"\*\s*raw\s*=\s*0", fu):
             bad(K_ENG_UNLINK, "OkaForceNoUnlink 没有写 0 到 ivar：开关没被置成 NO。")
+        # v1.6.18 首轮 CI 三 job 全红就红在这一行：ARC 下 id→void * 必须
+        # __bridge，本机没有 clang 编不出来，静态闸门是唯一本地防线。
+        if not re.search(r"\(\s*__bridge\s+void\s*\*\s*\)\s*op\b", fu):
+            bad(K_ENG_UNLINK,
+                "OkaForceNoUnlink 的 id→void * 转成裸 cast：ARC 下 compile error"
+                "（v1.6.18 首轮 CI 实测：cast of Objective-C pointer type 'id' to"
+                " C pointer type 'void *' requires a bridged cast），必须 (__bridge void *)。")
     for fn in ("my_mzStart", "my_mzMain"):
         b = _fn_body(code, "static void %s(" % fn)
         if b is None:

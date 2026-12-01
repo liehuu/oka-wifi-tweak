@@ -810,6 +810,14 @@ sh devkit/build.sh arm64  iphoneos-arm    1.2.0   # 传统 rootful
    `dli_saddr` 算符号内偏移，为空退化到 image 基址 `dli_fbase`；并全局 grep
    过 `dli_*` 六处引用确认只剩合法字段。
 
+**同族第二次（v1.6.18 首轮 CI）**：v1.6.18 新加的 `OkaForceNoUnlink` 里
+`(uint8_t *)(void *)op` 裸转 `id`→`void *`，ARC 下是 compile error
+（`requires a bridged cast`）——本机没有 clang，静态审查全绿、本地闸门
+全绿，CI 三 job 编译全红。修法 `(__bridge void *)`（本工程 842/881/1620/
+2342 四处早有此写法，新代码漏抄）。**这一类「只有 macOS clang 能判」的
+缺陷，本地唯一防线是源码闸门**：check-v1618-engine.py 的 X12 已加
+「id→void* 必须 (__bridge void *)」判据与对应破坏样本，下次再漏本地就红。
+
 5. **`DEBIAN/` 绝不能进 `data.tar`。** dpkg 只从 `control.tar` 读控制文件。
    若 `data.tar` 里带 `./DEBIAN/postinst`，会解到根目录的 `/DEBIAN`——
    rootless 上 `/` 只读 → 解包失败 → **整个包装不上**。（已由 `mkdeb.sh` 剪枝 + 闸门守住。）
