@@ -22,8 +22,9 @@ unlinkOnSuccess 默认 NO 时 engUnlinkOff 永远 0，分不清「找不到 ivar
 本闸门 12 条判据，每条对应一种真实失效形态；判据落在**函数体内 /
 注册调用形态 / 值映射**上，不写「标识符存在」这类永真判据：
 
-  S1  K_SYS_TAG       OKA_BUILD_TAG 整串全等 v1.6.19（不是子串）；
-                      /oka-xfer 的 ver 必须取宏（硬编码 = 版本行与产物脱节）。
+  S1  K_SYS_TAG       OKA_BUILD_TAG 存在且是合法 vX.Y.Z 形态（不与某个具体
+                      版本号绑定 —— 绑定会让每次升级闸门误红）；/oka-xfer 的
+                      ver 必须取宏（硬编码 = 版本行与产物脱节）。
   S2  K_SYS_REG       my_qAddOperation 必须注册到 [NSOperationQueue class]
                       + @selector(addOperation:) + &orig_qAddOperation，
                       整条调用形态全等（挂错类/selector = 全部挂空，正是
@@ -141,13 +142,18 @@ def run(code):
             fails.append(key)
             notes.append("[%s] %s" % (key, msg))
 
-    # ---- S1 版本宏整串全等 + ver 取宏 ----
+    # ---- S1 版本宏形态 + ver 取宏 ----
+    # ★ v1.6.20 修正判据缺陷：原来把期望值钉死成 "v1.6.19"，于是每次升级
+    #   版本闸门都会误红（v1.6.20 实测：功能全对、闸门红在版本号上）。
+    #   「宏 == 本次 VERSION」这件事由 build.sh 的 buildTagMatch 判据负责
+    #   （它能读环境变量 $VERSION）。本闸门只该管两件与版本号无关的事：
+    #     ① 宏存在且是合法的 vX.Y.Z 形态（不是空、不是旧格式）；
+    #     ② /oka-xfer 的 ver 字段必须取这个宏（硬编码会让版本行与产物脱节）。
     m = re.search(r'#define\s+OKA_BUILD_TAG\s+@"([^"]+)"', code)
     if m is None:
         bad(K_SYS_TAG, "找不到 #define OKA_BUILD_TAG：装机核对版本号全靠它。")
-    elif m.group(1) != "v1.6.19":
-        bad(K_SYS_TAG, 'OKA_BUILD_TAG 是 @"%s"，不是 @"v1.6.19"：功能是新的、'
-                       '版本号是旧的，比不显示更误导人（v1.6.12 踩过）。' % m.group(1))
+    elif not re.match(r'^v\d+\.\d+\.\d+$', m.group(1)):
+        bad(K_SYS_TAG, 'OKA_BUILD_TAG 是 @"%s"，不是合法的 vX.Y.Z 形态。' % m.group(1))
     if not re.search(r'\[d setObject:OKA_BUILD_TAG forKey:@"ver"\]', code):
         bad(K_SYS_TAG, "/oka-xfer 的 ver 不是取 OKA_BUILD_TAG：硬编码版本串会与产物脱节。")
 

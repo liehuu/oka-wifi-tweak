@@ -37,12 +37,17 @@ SYS = _load("check_v1619_system", "check-v1619-system.py")
 # (名称, 目标判据键, 旧片段, 新片段)
 INJECTIONS = [
     # ---- S1 版本宏 / ver 取宏 ----
-    ("版本宏停留在 v1.6.18", SYS.K_SYS_TAG,
-     '#define OKA_BUILD_TAG @"v1.6.19"',
-     '#define OKA_BUILD_TAG @"v1.6.18"'),
+    # v1.6.20 起判据只校验「合法 vX.Y.Z 形态」，不再绑定具体版本号。
+    # 所以破坏样本要打成**非法形态**（空串 / 缺 v 前缀），而不是"旧版本号"。
+    ("版本宏打成非法形态（缺 v 前缀）", SYS.K_SYS_TAG,
+     '#define OKA_BUILD_TAG @"v1.6.20"',
+     '#define OKA_BUILD_TAG @"1.6.20"'),
+    ("版本宏打成空串", SYS.K_SYS_TAG,
+     '#define OKA_BUILD_TAG @"v1.6.20"',
+     '#define OKA_BUILD_TAG @""'),
     ("ver 字段硬编码版本串", SYS.K_SYS_TAG,
      '    [d setObject:OKA_BUILD_TAG forKey:@"ver"];',
-     '    [d setObject:@"v1.6.19" forKey:@"ver"];'),
+     '    [d setObject:@"v1.6.20" forKey:@"ver"];'),
 
     # ---- S2 系统类注册形态 / qHook 自证 ----
     # selector 写错：挂到不存在的方法上，钩永远不触发（v1.6.18 三轮形态）

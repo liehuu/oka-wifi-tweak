@@ -93,10 +93,10 @@ INJECTIONS = [
      "    }\n"
      "    return orig_unlink(path);",
      "        }\n    }\n    return orig_unlink(path);"),
-    # 时间窗不串确认时刻：要么永拦（误伤）要么永不拦（摆设）
-    ("守删：时间窗不串确认时刻", ENG.K_GUARD,
-     "    if (now - gExtConfirmedAt > kOkaGuardWindow) return NO;   // 没有「刚确认过解压」",
-     "    if (YES) return NO;   // 没有「刚确认过解压」"),
+    # v1.6.20：守删窗口退回复用 gExtConfirmedAt（与「同批宽限」混用）
+    ("守删：窗口退回共用确认时刻（跨点击误吞）", ENG.K_GUARD,
+     "    if (now > gOkaDeletionGuardUntil) return NO;   // 不在「刚确认过解压」窗口内",
+     "    if (now - gExtConfirmedAt > kOkaGuardWindow) return NO;"),
     # ---- X16 bypass ----
     # 显式删除不记 bypass：用户自己删压缩包被启发式误拦
     ("守删：显式删除不记 bypass", ENG.K_BYPASS,

@@ -39,14 +39,32 @@ INJECTIONS = [
     ("音频：漏注册 setCategory:mode:options:error:", "aud", AUD.K_AUD_HOOKS,
      'NSSelectorFromString(@"setCategory:mode:options:error:"),',
      'NSSelectorFromString(@"setCategory:withMode:error:"),'),
-    # 拦截路径返回失败而不是假装成功：宿主会以为激活失败
-    ("音频：拦截返回 NO 而不是 YES", "aud", AUD.K_AUD_BLOCK,
-     "            return YES;   // 不激活：别的 App 的音频不会被打断",
-     "            return NO;    // 不激活：别的 App 的音频不会被打断"),
+    # v1.6.20 语义反转样本：把「真激活 + 类别压 Ambient」破坏成
+    # 「激活前 return YES 短路」—— 这就是真机实测「宿主里没声音」的形态。
+    ("音频：激活前 return YES 短路（宿主导不出声）", "aud", AUD.K_AUD_BLOCK,
+     "    if (active && gEnableBlockAudio && !gAllowHostAudio) {\n"
+     "        dispatch_sync(OkaSyncQueue(), ^{",
+     "    if (active && gEnableBlockAudio && !gAllowHostAudio) {\n"
+     "        return YES;   // 短路：session 从不真正激活\n"
+     "        dispatch_sync(OkaSyncQueue(), ^{"),
+    # 真激活但类别不压 Ambient：会打断别人正在播的音频
+    ("音频：真激活但类别不压 Ambient", "aud", AUD.K_AUD_BLOCK,
+     "        if (orig_avSetCategory) {\n"
+     "            orig_avSetCategory(self, @selector(setCategory:error:),\n"
+     "                               kOkaQuietCategory, NULL);\n"
+     "        }\n"
+     "    } else if (active) {",
+     "    } else if (active) {"),
     # category 不改写照旧传出去：Playback 照旧打断别人
     ("音频：category 不改写直接放行", "aud", AUD.K_AUD_CATEGORY,
      "        return orig_avSetCategory(self, _cmd, kOkaQuietCategory, err);",
      "        return orig_avSetCategory(self, _cmd, cat, err);"),
+    # v1.6.20 新判据：漏挂 setCategory:withOptions:error:
+    ("音频：漏挂 setCategory:withOptions:error:", "aud", AUD.K_AUD_CATEGORY,
+     '                HookInstanceMethod(av, NSSelectorFromString(@"setCategory:withOptions:error:"),\n'
+     '                                   (IMP)my_avSetCategoryOpts, (void **)&orig_avSetCategoryOpts,\n'
+     '                                   "-[AVAudioSession setCategory:withOptions:error:]");\n',
+     ''),
     # 偏好不读：plist 里写什么都没有
     ("音频：LoadPrefs 不读 BlockAudio", "aud", AUD.K_AUD_PREFS,
      '    if (d[@"BlockAudio"])     gEnableBlockAudio   = [d[@"BlockAudio"] boolValue];\n',

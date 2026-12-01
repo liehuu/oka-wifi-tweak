@@ -171,8 +171,34 @@
 //     同时修 v1.6.18 的一个判据 bug：OkaForceNoUnlink 原用 if (*raw) 计数，
 //     unlinkOnSuccess 默认 NO 时 engUnlinkOff 永远 0，自证失真；改为无条件
 //     写 0 + 独立 engUnlinkSeen 计数，一次分清「找不到 ivar」与「原值是 0」。
+//   v1.6.20：v1.6.19 装机后拿到两组决定性数据 ——
+//     ① 弹窗真的成功了（qHook=1 / qSeen=70 / qExtract=3 / qPrompt=1 / qOK=1），
+//        系统层方案有效；但 ipa 解压完原文件**还是被删**，且 keepLive=0 /
+//        keepHits=0 / guardHits=0 —— 说明原文件路径从没进过 keep-set，
+//        且删除通道"没拦下"不等于"没调用"（这两个计数只在拦下时自增）。
+//     ② 声音反了：别人的音乐不被打断了（达成），但**在 App 里放音乐也没声**。
+//        根因是 v1.6.16 起 setActive:YES 直接 return YES 假装成功 —— session
+//        从没真正激活，宿主自己的播放器自然出不了声。用"关掉功能"实现
+//        "不打断"，属于过度拦截。
+//     ③ zip 不弹窗而 ipa 弹：两者都走 handleArchiveAction:，差别在于「同批
+//        宽限」判据只看时间不看文件 —— 点完一次解压后 120s 内点任何第二个
+//        压缩包都被当成同批直接放行。
+//     本版四处修正：
+//       a) 音频改为「真激活 + 类别强制 Ambient」：Ambient 与别人混音、尊重
+//          静音键，宿主能出声、别人正在播的也不断；补挂漏掉的
+//          setCategory:withOptions:error:（宿主二进制里有 selref）。
+//       b) 把 App 自己的「解压后删原件」开关 Compressing.Setting.AutoUnlink
+//          压成 NO（装备时 / 确认解压时 / 解压 operation 入队时 / 解压主流程
+//          启动时，四个时机都压）—— 这是比拦删除更靠前的一道，开关关着
+//          引擎压根不会发起删除。
+//       c) 守删窗口独立成 gOkaDeletionGuardUntil，不再复用 gExtConfirmedAt
+//          （混用会让"同批宽限"把下一次点击吞掉，正是 zip 不弹窗的原因）；
+//          并在解压真正启动时续期，大包解压跨过 180s 也不会漏拦。
+//       d) 删除通道补 removefile/removefileat（Darwin 底层删除原语），且五个
+//          通道全部加 delCalls 计数 —— 把"通道没走到"与"走到了但没命中"
+//          彻底分开，下次装机一眼看出漏在哪。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.19"
+#define OKA_BUILD_TAG @"v1.6.20"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -3406,14 +3432,26 @@ static NSString *const kOkaQuietCategory = @"AVAudioSessionCategoryAmbient";
 typedef BOOL (*AVSetActive_t)(id, SEL, BOOL, NSError **);
 static AVSetActive_t orig_avSetActive = NULL;
 static BOOL my_avSetActive(id self, SEL _cmd, BOOL active, NSError **err) {
-    if (active && gEnableBlockAudio) {
-        if (!gAllowHostAudio) {
-            dispatch_sync(OkaSyncQueue(), ^{
-                gAudBlkCount++;
-                gAudLastFrame = OkaFrameDesc();
-            });
-            return YES;   // 不激活：别的 App 的音频不会被打断
+    // v1.6.20：不再"假装成功"。
+    // v1.6.16–v1.6.19 直接 return YES 从不真正激活 session —— 别的 App 的音频
+    // 确实没被打断（目的达成），但宿主自己的播放器（BNMusicPlayer / 视频页）
+    // 也拿不到激活的会话，于是**宿主里放什么都是静音的**。这是用"把功能关掉"
+    // 的方式实现"不打断"，属于过度拦截。
+    // 正确做法：让激活真的发生，但保证会话类别是 Ambient —— Ambient 与其它
+    // App 混音、尊重静音键，所以宿主要出声时能出声，别人正在播的也不会断。
+    // 类别改写由下面四个 setCategory 钩负责；这里只在**没被改写就激活**的
+    // 极端情况下补一次兜底，并计入 audBlk 供装机判读。
+    if (active && gEnableBlockAudio && !gAllowHostAudio) {
+        dispatch_sync(OkaSyncQueue(), ^{
+            gAudBlkCount++;
+            gAudLastFrame = OkaFrameDesc();
+        });
+        // 先确保类别是 Ambient（幂等；已是 Ambient 时原样返回成功）
+        if (orig_avSetCategory) {
+            orig_avSetCategory(self, @selector(setCategory:error:),
+                               kOkaQuietCategory, NULL);
         }
+    } else if (active) {
         dispatch_sync(OkaSyncQueue(), ^{ gAudPassCount++; });
     }
     return orig_avSetActive(self, _cmd, active, err);
@@ -3423,14 +3461,16 @@ typedef BOOL (*AVSetActiveOpts_t)(id, SEL, BOOL, NSUInteger, NSError **);
 static AVSetActiveOpts_t orig_avSetActiveOpts = NULL;
 static BOOL my_avSetActiveOpts(id self, SEL _cmd, BOOL active,
                                NSUInteger opts, NSError **err) {
-    if (active && gEnableBlockAudio) {
-        if (!gAllowHostAudio) {
-            dispatch_sync(OkaSyncQueue(), ^{
-                gAudBlkCount++;
-                gAudLastFrame = OkaFrameDesc();
-            });
-            return YES;
+    if (active && gEnableBlockAudio && !gAllowHostAudio) {
+        dispatch_sync(OkaSyncQueue(), ^{
+            gAudBlkCount++;
+            gAudLastFrame = OkaFrameDesc();
+        });
+        if (orig_avSetCategory) {
+            orig_avSetCategory(self, @selector(setCategory:error:),
+                               kOkaQuietCategory, NULL);
         }
+    } else if (active) {
         dispatch_sync(OkaSyncQueue(), ^{ gAudPassCount++; });
     }
     return orig_avSetActiveOpts(self, _cmd, active, opts, err);
@@ -3455,6 +3495,22 @@ static BOOL my_avSetCategoryMode(id self, SEL _cmd, NSString *cat,
         return orig_avSetCategoryMode(self, _cmd, kOkaQuietCategory, mode, opts, err);
     }
     return orig_avSetCategoryMode(self, _cmd, cat, mode, opts, err);
+}
+
+// v1.6.20 补：宿主真的在用 setCategory:withOptions:error:（Blinker 二进制里
+// 有这个 selref，而本插件 v1.6.19 之前只挂了 setCategory:error: 与
+// setCategory:mode:options:error:）。漏这一个 = 从这条路设成 Playback 时
+// 类别不被降级，激活后就把别人的音频掐了；反过来也解释了"宿主没声音"里
+// 一部分场景：类别在各钩之间来回翻。
+typedef BOOL (*AVSetCategoryOpts_t)(id, SEL, NSString *, NSUInteger, NSError **);
+static AVSetCategoryOpts_t orig_avSetCategoryOpts = NULL;
+static BOOL my_avSetCategoryOpts(id self, SEL _cmd, NSString *cat,
+                                 NSUInteger opts, NSError **err) {
+    if (gEnableBlockAudio && !gAllowHostAudio && OkaIsLoudCategory(cat)) {
+        dispatch_sync(OkaSyncQueue(), ^{ gAudCatCount++; });
+        return orig_avSetCategoryOpts(self, _cmd, kOkaQuietCategory, opts, err);
+    }
+    return orig_avSetCategoryOpts(self, _cmd, cat, opts, err);
 }
 
 // ===========================================================================
@@ -3516,12 +3572,29 @@ static NSInteger gExtCancelCount = 0;   // 用户点了「取消」
 static NSInteger gExtNoPathCount = 0;   // 确认了但拿不到原文件路径（keep-set 盲区）
 static NSInteger gKeepHitCount   = 0;   // 删除被 keep-set 拦下的次数
 static NSTimeInterval gExtConfirmedAt = -1e9;
+// v1.6.20：守删窗口的**独立**时刻，与"同批宽限"的 gExtConfirmedAt 分开。
+// 混用会互相打架：解压启动时续期 gExtConfirmedAt（为了让守删窗口覆盖整个
+// 解压期），会让 kOkaExtConfirmGrace 判断恒真 → 用户下一次点别的压缩包
+// 被当成"同批"直接放行，永远不弹窗。两个语义必须两把时间戳。
+static NSTimeInterval gOkaDeletionGuardUntil = -1e9;  // 守删窗口截止时刻
+// v1.6.20：本批宽限对应的是**哪个文件**。旧版只看时间窗，导致「点完一次
+// 解压后两分钟内点任何别的压缩包」都被当成同批放行（ipa 能弹、zip 不弹
+// 的直接原因）。判「同批」必须同时满足「时间窗内」与「同一个文件」。
+static NSString *gOkaGracePath = nil;
 // v1.6.18 引擎层与守删启发式自证计数（/oka-xfer）
 static NSInteger gEngStartCount   = 0;   // MZAsyncOperation.start 命中（提取操作）
 static NSInteger gEngMainCount    = 0;   // MZAsyncExtractionOperation.main 命中
 static NSInteger gEngUnlinkOffCount = 0; // unlinkOnSuccess ivar 被强制 NO 的次数
 static NSInteger gEngGridTapCount = 0;   // FilesGridViewController didSelectItem 命中
 static NSInteger gGuardHitCount   = 0;   // 守删启发式拦下的删除次数
+// v1.6.20：删除通道的「被调用 / 被拦下」两个独立计数。
+// 为什么必须分开：v1.6.19 装机数据 keepHits=0 / guardHits=0，看起来像
+// "通道没走到"，但这两个计数只在**拦下时**自增 —— 通道被调用而判据没命中
+// 时同样是 0。结果就是"原文件被删了，却看不出哪条路删的"。
+// 现在 delCalls 记录所有通道被调用的总次数（含未命中），delHits 记录拦下的，
+// 两者相减即"被调用但没拦住"，一眼能定位漏在哪。
+static NSInteger gDelCallCount    = 0;   // 删除通道被调用次数（全部通道合计）
+static NSInteger gDelHitCount     = 0;   // 删除通道被拦下次数
 static NSString *gOkaUserDeleteBypass = nil;  // 用户显式删除的路径（短期放行）
 static NSTimeInterval gOkaBypassAt = -1e9;     // 上者的写入时刻
 static NSString *gOkaMoreFilePath = nil;   // 打开「更多」菜单时快照的当前文件路径
@@ -3687,20 +3760,27 @@ static void OkaPresentExtractConfirm(UIViewController *vc, NSString *path,
 
 static void OkaMaybeConfirmExtract(UIViewController *vc, dispatch_block_t proceed) {
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - gExtConfirmedAt < kOkaExtConfirmGrace) {
-        // 续期两件事：
-        //   ① 宽限窗口本身 —— 同一批连续操作（选目录等）不重复弹；
-        //   ② keep-set 条目 —— 宽限内放行意味着"用户已确认过的同一批操作"，
-        //      此时不放行会走到别的方法，原文件条目必须继续活着。
-        //      少了这条，用户在目录选择器里挑得久一点（或操作多步）就会
-        //      跨过 300s TTL，删除发生时条目已过期 = 原文件还是被删。
+    // ★ v1.6.20 关键修正：「同批宽限」不能跨越不同的点击。
+    // 旧判据只看时间（now - gExtConfirmedAt < 120s），于是**用户点完一次
+    // 解压后的两分钟内，点任何第二个压缩包都被当成"同批"直接放行、不弹窗**。
+    // 这就是"ipa 能弹、zip 不弹"的直接原因：先点 ipa（qOK=1，设了时刻），
+    // 紧接着点 zip 落在宽限里 → 静默放行。
+    // 真正的「同批」应当是**同一个文件**的连续动作（选目录、多步解压），
+    // 所以判据必须是「时间窗内 且 路径相同」。
+    NSString *cur = gOkaMoreFilePath;
+    BOOL sameFile = cur.length && gOkaGracePath.length
+                    && [cur isEqualToString:gOkaGracePath];
+    if (sameFile && now - gExtConfirmedAt < kOkaExtConfirmGrace) {
+        // 同一个文件的后续动作：续期窗口与 keep 条目，不重复弹窗。
         gExtConfirmedAt = now;
-        OkaKeepAdd(gOkaMoreFilePath);
+        OkaKeepAdd(cur);
         if (proceed) proceed();
         return;
     }
+    // 不同文件 / 首次点击：必须弹窗，并把「本批是哪个文件」记下来。
+    gOkaGracePath = cur.length ? [cur copy] : nil;
     gExtPromptCount++;
-    OkaPresentExtractConfirm(vc, gOkaMoreFilePath, proceed);
+    OkaPresentExtractConfirm(vc, cur, proceed);
 }
 
 // 打开「更多」菜单：快照当前操作的文件路径（解压钩子从这里拿原文件路径）
@@ -3790,6 +3870,42 @@ static UIViewController *OkaTopViewController(void) {
 // Swift 类的 ivar 表带 tag 且布局版本相关，硬编码偏移等于下次换编译
 // 选项就静默失效。写成功（或本来就是 NO）都返回 YES；类里没这个 ivar
 // 才返回 NO（那意味着框架换版，自证计数 engUnlinkOff 会停在 0）。
+//
+// ★ v1.6.20 关键修正（v1.6.19 装机数据的直接结论）：
+//   只写**实例 ivar** 不够。这个值来自 NSUserDefaults（Swift extension
+//   `unlinkOnSuccess`，底层 key = "Compressing.Setting.AutoUnlink"），
+//   每新建一个 operation 就重新读一次 defaults —— 我把当前实例压成 NO，
+//   下一个实例又把 YES 读回来。装机自证 engUnlinkSeen=6 / engUnlinkOff=0
+//   就是这个意思：6 次都成功写了，但每次写之前它本来就是 NO（实例层面），
+//   而真正的删除由 defaults 里的持久值驱动。
+//   所以必须在**持久层**也压：`Compressing.Setting.AutoUnlink` = NO。
+static NSString *const kOkaAutoUnlinkKey = @"Compressing.Setting.AutoUnlink";
+static BOOL gOkaAutoUnlinkStomped = NO;
+
+// 把 App 自己的「解压后自动删除原压缩包」开关压成关。
+// 这是 App 设置面板里那个 autoUnlinkSwitch 的持久值，不压它，
+// 光改实例 ivar 等于每次都被 defaults 覆盖回去。
+static void OkaStompAutoUnlink(void) {
+    if (!gEnableKeepArchive) return;
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    if (ud) {
+        if ([ud boolForKey:kOkaAutoUnlinkKey]) {
+            [ud setBool:NO forKey:kOkaAutoUnlinkKey];
+            [ud synchronize];
+            dispatch_sync(OkaSyncQueue(), ^{ gOkaAutoUnlinkStomped = YES; });
+        } else {
+            // 已经是 NO（或没设过）：也显式写一次，确保键存在且为 NO
+            [ud setBool:NO forKey:kOkaAutoUnlinkKey];
+        }
+    }
+    // Swift extension 可能还有独立域（BNArchive 自己的 suite）：两个域都压
+    NSUserDefaults *bn = [[NSUserDefaults alloc] initWithSuiteName:@"BNArchive"];
+    if (bn) {
+        [bn setBool:NO forKey:kOkaAutoUnlinkKey];
+        [bn synchronize];
+    }
+}
+
 static BOOL OkaForceNoUnlink(id op) {
     if (!op) return NO;
     Ivar iv = class_getInstanceVariable(object_getClass(op), "unlinkOnSuccess");
@@ -3812,7 +3928,11 @@ static BOOL OkaGuardShouldBlock(NSString *p) {
     if (!gEnableKeepArchive) return NO;
     if (!OkaLooksLikeArchivePath(p)) return NO;
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - gExtConfirmedAt > kOkaGuardWindow) return NO;   // 没有「刚确认过解压」
+    // v1.6.20：改读独立的守删窗口 gOkaDeletionGuardUntil（由"用户确认解压"
+    // 与"解压 operation 启动"两处推）。原来读 gExtConfirmedAt 有两个毛病：
+    //   ① 它同时承担"同批宽限"，一推就把下一次点击也吞掉；
+    //   ② 解压启动时不推，大包解压跨过 180s 后删除就漏拦。
+    if (now > gOkaDeletionGuardUntil) return NO;   // 不在「刚确认过解压」窗口内
     if (gOkaUserDeleteBypass.length && [p isEqualToString:gOkaUserDeleteBypass]
         && now - gOkaBypassAt < kOkaBypassTTL) return NO;    // 用户显式删过这条
     return YES;
@@ -3849,9 +3969,31 @@ static void my_mzStart(id self, SEL _cmd) {
 // 幂等，且覆盖「start 之前 flag 被拷进闭包、main 里又读一次」的版本。
 // 同样不拦流程。
 static void (*orig_mzMain)(id, SEL);
+// 前向声明：my_mzMain 里要在解压启动那一刻补 keep-set，而实现放在
+// 「六之补二」段（v1.6.19 系统层那节）—— 先声明，否则隐式声明在
+// -Werror=implicit-function-declaration 下会直接编译失败。
+static NSString *OkaPathFromExtractionOp(id op);
 static void my_mzMain(id self, SEL _cmd) {
     dispatch_sync(OkaSyncQueue(), ^{ gEngMainCount++; });
-    if (gEnableKeepArchive) OkaForceNoUnlink(self);
+    if (gEnableKeepArchive) {
+        OkaForceNoUnlink(self);
+        // v1.6.20：解压主流程启动 = 删除可能发生的那段窗口的起点。
+        // 在这里续期确认时刻，守删启发式（kOkaGuardWindow）就从"解压开始"
+        // 起算，而不是从"用户点按钮"起算 —— 大包解压几十秒也不会漏。
+        // 同时每次进 main 都再压一次 defaults：Swift 侧读值时机不固定，
+        // 在真正干活这一刻压，命中率最高。
+        OkaStompAutoUnlink();
+        dispatch_sync(OkaSyncQueue(), ^{
+            // 只推守删窗口，不碰 gExtConfirmedAt（那是同批宽限，混用会让
+            // 下一次点击被误判成"同批"直接放行，永远不弹窗）。
+            gOkaDeletionGuardUntil =
+                [NSDate timeIntervalSinceReferenceDate] + kOkaGuardWindow;
+        });
+        // 顺手把能猜到的原文件路径补进 keep-set：系统层确认那次可能没拿到
+        // （keepLive 会是 0），这里是第二次机会。
+        NSString *p = OkaPathFromExtractionOp(self);
+        if (p.length) OkaKeepAdd(p);
+    }
     orig_mzMain(self, _cmd);
 }
 
@@ -3906,6 +4048,12 @@ static void OkaQDecide(BOOL proceed) {
     if (proceed) {
         gExtConfirmedAt = now;
         gExtOKCount++;
+        // 用户点了「解压」= 开一段守删窗口。从这里起算到解压结束，
+        // 压缩包扩展名的删除一律当"引擎自己删原件"拦掉。
+        gOkaDeletionGuardUntil = now + kOkaGuardWindow;
+        // v1.6.20：确认那一刻就把 App 的 autoUnlink 压成关。这是最早能压的
+        // 时机（比 operation 入队还早），命中率最高。
+        OkaStompAutoUnlink();
         dispatch_sync(OkaSyncQueue(), ^{ gQOK++; });
         for (NSArray *pair in batch) {
             id op = pair[1];
@@ -3959,6 +4107,17 @@ static void my_qAddOperation(id self, SEL _cmd, id op) {
         return;
     }
     dispatch_sync(OkaSyncQueue(), ^{ gQExtractSeen++; });
+    // v1.6.20：解压真要开始了 —— 这里必须把 App 自己的 autoUnlink 压成关。
+    // 只压实例 ivar 不够：那个值来自 NSUserDefaults
+    // （"Compressing.Setting.AutoUnlink"），每新建一个 operation 就重读一次，
+    // 压实例等于只对当前这一个是 NO，下一个又读回 YES。
+    // 装机自证 engUnlinkSeen=6 / engUnlinkOff=0 正是这个形态：6 次都写成功，
+    // 但每次写之前它本来就是 NO —— 真正驱动删除的是 defaults 持久值。
+    OkaStompAutoUnlink();
+    // 注意：这里**不能**顺手把 gExtConfirmedAt 设成 now。它是"用户点过解压"
+    // 的时刻，下面紧接着的宽限判断要靠它区分"同批续跑"与"新的一次点击"。
+    // 在解压真正完成那一刻再续期（见 my_mzMain），否则每次都在这里把窗口
+    // 重置，宽限判断恒真 → 永远不弹窗。
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
     if (now - gExtConfirmedAt < kOkaExtConfirmGrace) {
         dispatch_sync(OkaSyncQueue(), ^{ gQGrace++; });
@@ -4072,6 +4231,7 @@ static void my_fileDelete(id self, SEL _cmd, id sender) {
 // ---------------------------------------------------------------------------
 static BOOL (*orig_nsfm_removePath)(id, SEL, NSString *, NSError **);
 static BOOL my_nsfm_removePath(id self, SEL _cmd, NSString *p, NSError **err) {
+    dispatch_sync(OkaSyncQueue(), ^{ gDelCallCount++; });
     if (gEnableKeepArchive && [p isKindOfClass:[NSString class]]) {
         if (OkaKeepHit(p)) return YES;   // 不删，也不写 error：调用方按成功处理
         if (OkaGuardShouldBlock(p)) {
@@ -4084,6 +4244,7 @@ static BOOL my_nsfm_removePath(id self, SEL _cmd, NSString *p, NSError **err) {
 
 static BOOL (*orig_nsfm_removeURL)(id, SEL, NSURL *, NSError **);
 static BOOL my_nsfm_removeURL(id self, SEL _cmd, NSURL *u, NSError **err) {
+    dispatch_sync(OkaSyncQueue(), ^{ gDelCallCount++; });
     if (gEnableKeepArchive && [u isKindOfClass:[NSURL class]]) {
         NSString *p = [u path];
         if (p.length) {
@@ -4099,6 +4260,7 @@ static BOOL my_nsfm_removeURL(id self, SEL _cmd, NSURL *u, NSError **err) {
 
 static int (*orig_unlink)(const char *);
 static int my_unlink(const char *path) {
+    dispatch_sync(OkaSyncQueue(), ^{ gDelCallCount++; });
     if (gEnableKeepArchive && path) {
         NSString *p = [NSString stringWithUTF8String:path];
         if (p.length) {
@@ -4114,6 +4276,7 @@ static int my_unlink(const char *path) {
 
 static int (*orig_unlinkat)(int, const char *, int);
 static int my_unlinkat(int fd, const char *path, int flags) {
+    dispatch_sync(OkaSyncQueue(), ^{ gDelCallCount++; });
     if (gEnableKeepArchive && path) {
         NSString *p = [NSString stringWithUTF8String:path];
         if (p.length) {
@@ -4125,6 +4288,54 @@ static int my_unlinkat(int fd, const char *path, int flags) {
         }
     }
     return orig_unlinkat(fd, path, flags);
+}
+
+// v1.6.20：Darwin 底层删除原语。NSFileManager 的 removeItemAtPath 在部分
+// 路径（尤其是容器内 / 沙盒路径）会直接落到 removefile(3)，绕过 ObjC 层。
+// 装机自证 keepHits/guardHits 全 0 只能证明"没拦下"，不能证明"没调用" ——
+// 所以这里通道级计数单列，一次看清到底走了哪条。
+static int (*orig_removefile)(const char *, void *, int);
+static int my_removefile(const char *path, void *base, int flags) {
+    dispatch_sync(OkaSyncQueue(), ^{ gDelCallCount++; });
+    if (gEnableKeepArchive && path) {
+        NSString *p = [NSString stringWithUTF8String:path];
+        if (p.length) {
+            if (OkaKeepHit(p)) {
+                dispatch_sync(OkaSyncQueue(), ^{ gDelHitCount++; });
+                return 0;
+            }
+            if (OkaGuardShouldBlock(p)) {
+                dispatch_sync(OkaSyncQueue(), ^{
+                    gGuardHitCount++;
+                    gDelHitCount++;
+                });
+                return 0;
+            }
+        }
+    }
+    return orig_removefile(path, base, flags);
+}
+
+static int (*orig_removefileat)(int, const char *, void *, int);
+static int my_removefileat(int fd, const char *path, void *base, int flags) {
+    dispatch_sync(OkaSyncQueue(), ^{ gDelCallCount++; });
+    if (gEnableKeepArchive && path) {
+        NSString *p = [NSString stringWithUTF8String:path];
+        if (p.length) {
+            if (OkaKeepHit(p)) {
+                dispatch_sync(OkaSyncQueue(), ^{ gDelHitCount++; });
+                return 0;
+            }
+            if (OkaGuardShouldBlock(p)) {
+                dispatch_sync(OkaSyncQueue(), ^{
+                    gGuardHitCount++;
+                    gDelHitCount++;
+                });
+                return 0;
+            }
+        }
+    }
+    return orig_removefileat(fd, path, base, flags);
 }
 
 static id OkaXferDiagResponse(void) {
@@ -4206,6 +4417,16 @@ static id OkaXferDiagResponse(void) {
     [d setObject:[NSNumber numberWithInteger:gQClsExt] forKey:@"clsExt"];
     [d setObject:[NSNumber numberWithInteger:gEngUnlinkSeenCount] forKey:@"engUnlinkSeen"];
     [d setObject:[NSNumber numberWithInteger:gQStartUnconfirmed] forKey:@"startUnconfirmed"];
+    // v1.6.20 自证：原文件到底被哪条路删了。
+    //   delCalls  = 所有删除通道被调用的总次数（含没拦住的）
+    //   delHits   = 其中被拦下的次数
+    //   delCalls>0 而 delHits=0  = 通道走到了但判据没命中（路径不在 keep-set、
+    //                               扩展名不在压缩包集合、或窗口已过）
+    //   delCalls=0                = 删除根本没经过我这五个通道（还有第六通道）
+    //   autoUnlinkStomped         = App 自己的「解压后删原件」开关是否被压成关
+    [d setObject:[NSNumber numberWithInteger:gDelCallCount] forKey:@"delCalls"];
+    [d setObject:[NSNumber numberWithInteger:gDelHitCount] forKey:@"delHits"];
+    [d setObject:[NSNumber numberWithBool:gOkaAutoUnlinkStomped] forKey:@"autoUnlinkStomped"];
     [d setObject:(root ? NSStringFromClass([root class]) : @"(nil)") forKey:@"rootVC"];
 
     // 点击自证计数。「胶囊看得见但点不动」这类故障，只靠 ctlAlive /
@@ -4533,6 +4754,11 @@ static void OkaWiFiInit(void) {
                 HookInstanceMethod(av, NSSelectorFromString(@"setCategory:mode:options:error:"),
                                    (IMP)my_avSetCategoryMode, (void **)&orig_avSetCategoryMode,
                                    "-[AVAudioSession setCategory:mode:options:error:]");
+                // v1.6.20：宿主二进制里有这个 selref（static analyze 实证），
+                // 之前漏挂 —— 从这条路设 Playback 会绕过降级。
+                HookInstanceMethod(av, NSSelectorFromString(@"setCategory:withOptions:error:"),
+                                   (IMP)my_avSetCategoryOpts, (void **)&orig_avSetCategoryOpts,
+                                   "-[AVAudioSession setCategory:withOptions:error:]");
             }
         }
 
@@ -4640,9 +4866,19 @@ static void OkaWiFiInit(void) {
                            "-[NSOperationQueue addOperation:]（v1.6.19 系统层解压确认）");
         gQHookOK = orig_qAddOperation ? 1 : 0;
 
+        // ---- v1.6.20：装备即压 App 自己的 autoUnlink ----
+        // App 设置面板里那个 autoUnlinkSwitch 的持久值
+        // （key = "Compressing.Setting.AutoUnlink"）就是解压后删原件的开关。
+        // 用户不一定进设置关它，插件替他在启动时压成关 —— 这一条比任何
+        // 删除通道拦截都直接：开关关着，引擎压根不会发起删除。
+        // 保留 plist 开关 KeepArchive 作为总闸（关掉插件就不碰用户设置）。
+        if (gEnableKeepArchive) OkaStompAutoUnlink();
+
         // ---- v1.6.16 B2：删除通道拦 keep-set ----
         // NSFileManager 两个 remove（Swift FileManager.removeItem 的桥接落点）
-        // + libc unlink/unlinkat 兜底。gEnableKeepArchive=NO 时不挂。
+        // + libc unlink/unlinkat 兜底 + v1.6.20 补 removefile/removefileat
+        // （Darwin 底层删除，NSFileManager 在部分路径上会落到它）。
+        // gEnableKeepArchive=NO 时不挂 —— 关掉插件就不碰用户任何删除语义。
         if (gEnableKeepArchive) {
             Class nsfm = [NSFileManager class];
             HookInstanceMethod(nsfm, @selector(removeItemAtPath:error:),
@@ -4655,6 +4891,14 @@ static void OkaWiFiInit(void) {
             if (su) MSHookFunction(su, (void *)my_unlink, (void **)&orig_unlink);
             void *sua = dlsym(RTLD_DEFAULT, "unlinkat");
             if (sua) MSHookFunction(sua, (void *)my_unlinkat, (void **)&orig_unlinkat);
+            // v1.6.20：这两个是 Darwin 真正的删除原语。装机自证 keepHits=0 /
+            // guardHits=0 只能说明"没拦下"，不能说明"没被调用" —— 所以这次
+            // 每个通道都加独立的 call 计数（delCalls / delHits），把
+            // "通道没走到" 与 "走到了但判据没命中" 彻底分开。
+            void *srf = dlsym(RTLD_DEFAULT, "removefile");
+            if (srf) MSHookFunction(srf, (void *)my_removefile, (void **)&orig_removefile);
+            void *srfa = dlsym(RTLD_DEFAULT, "removefileat");
+            if (srfa) MSHookFunction(srfa, (void *)my_removefileat, (void **)&orig_removefileat);
         }
 
         // ---- 3: 电脑网页端增强（v1.1.0） ----

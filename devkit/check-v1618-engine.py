@@ -181,8 +181,17 @@ def run(code):
     else:
         if "OkaLooksLikeArchivePath(" not in gb:
             bad(K_GUARD, "OkaGuardShouldBlock 没有扩展名判定：会拦非压缩包删除。")
-        if "kOkaGuardWindow" not in gb or "gExtConfirmedAt" not in gb:
-            bad(K_GUARD, "OkaGuardShouldBlock 没串起确认时间窗：要么永拦（误伤）要么永不拦（摆设）。")
+        # ★ v1.6.20 口径修正：守删窗口必须用一个**独立**的时刻
+        #   （gOkaDeletionGuardUntil），不能再复用 gExtConfirmedAt。
+        #   理由（真机实测出来的）：gExtConfirmedAt 同时承担「同批宽限」，
+        #   而宽限一旦在解压启动时被续期，`now - gExtConfirmedAt < grace`
+        #   就恒真 → 用户下一次点别的压缩包被当成同批直接放行，永远不弹窗
+        #   （「ipa 能弹、zip 不弹」的直接原因）。两把时间戳必须分开。
+        if "gOkaDeletionGuardUntil" not in gb:
+            bad(K_GUARD,
+                "OkaGuardShouldBlock 没读独立的守删窗口 gOkaDeletionGuardUntil："
+                "复用 gExtConfirmedAt 会与「同批宽限」互相打架 —— 续期一次就把"
+                "下一次点击吞掉（ipa 能弹、zip 不弹），且大包解压跨过窗口后漏拦。")
     for fn in ("my_nsfm_removePath", "my_nsfm_removeURL",
                "my_unlink", "my_unlinkat"):
         b = _fn_body(code, "static BOOL %s(" % fn) or _fn_body(code, "static int %s(" % fn)

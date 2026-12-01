@@ -117,17 +117,32 @@ def run(code):
     if 'NSClassFromString(@"AVAudioSession")' not in code:
         bad(K_AUD_HOOKS, "没有 NSClassFromString(@\"AVAudioSession\") 取类：钩子挂不上去。")
 
-    # ---- A2 setActive:YES 拦截 = 返回 YES 不进原实现 ----
+    # ---- A2 setActive:YES 拦截路径（v1.6.20 口径重写）----
+    # ★ v1.6.16~v1.6.19 的判据要求「拦截时 return YES 假装成功、不调原实现」。
+    #   那条设计被真机推翻：假装成功 = session 从没真正激活 = **宿主自己的
+    #   播放器也没声音**（用户实测「在 xhub 里打开音乐没有声音」）。
+    #   用「关掉功能」实现「不打断」，属于过度拦截。
+    # v1.6.20 的正确形态：
+    #   ① 激活**真发生**（必须调 orig_avSetActive / orig_avSetActiveOpts）；
+    #   ② 但激活前把类别压成 Ambient —— Ambient 与别人混音、尊重静音键，
+    #      所以宿主能出声、别人正在播的也不会断。
+    # 判据因此反转：不再要求 `return YES;` 短路，改为要求「有 orig 调用」
+    # 且「有把类别压成 Ambient 的动作」。
     body = _fn_body(code, "static BOOL my_avSetActive(")
     if body is None:
         bad(K_AUD_BLOCK, "找不到 my_avSetActive 函数体：拦截逻辑没落地。")
     else:
-        if "return YES;" not in body:
+        if "return YES;" in body.split("orig_avSetActive")[0]:
             bad(K_AUD_BLOCK,
-                "my_avSetActive 里没有 `return YES;`：拦截路径没有'假装成功'，"
-                "宿主要么看到失败而重试报错，要么音频仍旧被激活。")
+                "my_avSetActive 仍在激活前 `return YES;` 短路：session 从不真正激活，"
+                "宿主自己的播放器也会没声音（v1.6.20 真机实测的形态）。"
+                "应当让激活真的发生，只把类别降级为 Ambient。")
         if "orig_avSetActive(self, _cmd, active, err);" not in body:
-            bad(K_AUD_BLOCK, "my_avSetActive 丢了原实现调用：放行路径（deactivate/AllowHostAudio）会失效。")
+            bad(K_AUD_BLOCK, "my_avSetActive 丢了原实现调用：激活永远不会发生，宿主导不出声。")
+        if "kOkaQuietCategory" not in body:
+            bad(K_AUD_BLOCK,
+                "my_avSetActive 激活前没有把类别压成 kOkaQuietCategory(Ambient)："
+                "真实激活 + 非 Ambient 类别 = 会打断别人正在播的音频。")
         if "gAllowHostAudio" not in body:
             bad(K_AUD_BLOCK, "my_avSetActive 不读 AllowHostAudio：用户没有任何放行宿主音频的口子。")
     # withOptions 变体同口径（单独判：它是第二条真实调用路径）
@@ -135,19 +150,31 @@ def run(code):
     if body2 is None:
         bad(K_AUD_BLOCK, "找不到 my_avSetActiveOpts 函数体：setActive:withOptions:error: 路线没人拦。")
     else:
-        if "return YES;" not in body2 or "orig_avSetActiveOpts(" not in body2:
-            bad(K_AUD_BLOCK, "my_avSetActiveOpts 的拦截/放行路径不完整（缺 return YES 或缺原实现调用）。")
+        if "return YES;" in body2.split("orig_avSetActiveOpts")[0]:
+            bad(K_AUD_BLOCK,
+                "my_avSetActiveOpts 仍在激活前 `return YES;` 短路：宿主导不出声。")
+        if "orig_avSetActiveOpts(" not in body2:
+            bad(K_AUD_BLOCK, "my_avSetActiveOpts 丢了原实现调用：withOptions 路线永远不会激活。")
+        if "kOkaQuietCategory" not in body2:
+            bad(K_AUD_BLOCK,
+                "my_avSetActiveOpts 激活前没有把类别压成 Ambient：会打断别人。")
 
     # ---- A3 category 改写目标必须是 Ambient ----
     if not re.search(r'static NSString \*const kOkaQuietCategory\s*=\s*@"AVAudioSessionCategoryAmbient";', code):
         bad(K_AUD_CATEGORY, "kOkaQuietCategory 没有定义成 AVAudioSessionCategoryAmbient：改写目标不对。")
-    for fn in ("my_avSetCategory", "my_avSetCategoryMode"):
+    # v1.6.20：宿主二进制里 setCategory:withOptions:error: 有 selref（实证），
+    # 之前漏挂 —— 从这条路设 Playback 会绕过降级。四个入口都要在。
+    for fn in ("my_avSetCategory", "my_avSetCategoryMode", "my_avSetCategoryOpts"):
         body = _fn_body(code, "static BOOL %s(" % fn)
         if body is None:
             bad(K_AUD_CATEGORY, "找不到 %s 函数体。" % fn)
         elif "kOkaQuietCategory" not in body:
             bad(K_AUD_CATEGORY,
                 "%s 没有把 loud category 改写成 kOkaQuietCategory：Playback 照旧打断别人。" % fn)
+    if "setCategory:withOptions:error:" not in code:
+        bad(K_AUD_CATEGORY,
+            "没有注册 setCategory:withOptions:error: 钩：宿主确实在用这个方法设类别"
+            "（Blinker 二进制 selref 实证），漏挂 = 从这条路设 Playback 时不被降级。")
     if "OkaIsLoudCategory" not in code:
         bad(K_AUD_CATEGORY, "缺 OkaIsLoudCategory：哪些 category 需要降级没有判据。")
 

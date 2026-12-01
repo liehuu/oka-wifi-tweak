@@ -25,7 +25,7 @@ on:
 
 env:
   # 版本号单一来源，禁止在别处硬编码（否则会出现「包名 v1.0、内容 v1.1」）。
-  VERSION: ${{ github.event.inputs.version || '1.6.19' }}
+  VERSION: ${{ github.event.inputs.version || '1.6.20' }}
   HOMEBREW_NO_AUTO_UPDATE: 1
 
 jobs:
@@ -225,6 +225,26 @@ jobs:
           set -eu
           python3 devkit/check-v1619-system.py Tweak.xm
           python3 devkit/selftest-v1619.py
+
+      # v1.6.20 音频放行 + 原文件保住闸门（v1.6.19 装机数据后重写）：
+      #  v1.6.19 装机拿到两组决定性数据：① 弹窗成功了（qHook=1/qSeen=70/
+      #  qExtract=3/qPrompt=1/qOK=1），但 ipa 解压完原文件**还是被删**，且
+      #  keepLive=0 / keepHits=0 / guardHits=0；② 别人的音乐不被打断了
+      #  （达成），但**在 App 里放音乐也没声**。
+      #  根因：audio 侧 setActive:YES 一直 return YES 假装成功，session 从没
+      #  真正激活（用"关掉功能"实现"不打断"，属过度拦截）；删除侧 App 自己
+      #  有 Compressing.Setting.AutoUnlink 开关在驱动，而且 keepHits/guardHits
+      #  只在"拦下时"自增，0 不代表通道没被调用。
+      #  check-v1616-audio.py 的 A2/A3 已按新语义反转（不再要求 return YES
+      #  短路，改为要求「真激活 + 类别压 Ambient」+ 补挂 withOptions 路）；
+      #  check-v1618-engine.py 的 X15 改判「守删窗口必须是独立时刻」。
+      - name: Audio & keep gate (v1.6.20)
+        run: |
+          set -eu
+          python3 devkit/check-v1616-audio.py Tweak.xm
+          python3 devkit/selftest-v1616.py
+          python3 devkit/check-v1618-engine.py Tweak.xm
+          python3 devkit/selftest-v1618.py
 
       - name: Build ${{ matrix.scheme }}
         run: |
