@@ -25,7 +25,7 @@ on:
 
 env:
   # 版本号单一来源，禁止在别处硬编码（否则会出现「包名 v1.0、内容 v1.1」）。
-  VERSION: ${{ github.event.inputs.version || '1.6.18' }}
+  VERSION: ${{ github.event.inputs.version || '1.6.19' }}
   HOMEBREW_NO_AUTO_UPDATE: 1
 
 jobs:
@@ -199,13 +199,32 @@ jobs:
       #  unlinkOnSuccess（Swift NSUserDefaults 扩展，ObjC 无 setter）。
       #  check-v1618-engine.py 的 X10-X17 全部落在函数体内、按结构判
       #  （挂类用 LookupClass 首参**全等**，不用子串包含——子串包含会让
-      #  「类名尾笔多个 X」的挂错恒真放行）；selftest-v1618.py 用 14 个
+      #  「类名尾笔多个 X」的挂错恒真放行）；selftest-v1618.py 用 15 个
       #  破坏样本要求**对应判据键精确变红** + 4 个良性不误报。
       - name: Engine closure gate (v1.6.18)
         run: |
           set -eu
           python3 devkit/check-v1618-engine.py Tweak.xm
           python3 devkit/selftest-v1618.py
+
+      # v1.6.19 系统层解压确认闸门（v1.6.18 装机复测取证后改挂系统类）：
+      #  v1.6.18 装机后 /oka-xfer 实锤 ver=v1.6.18（新版已装）、engStart=2 /
+      #  engMain=2（BNArchive 解压 operation 确实跑了），而 engGrid=0、
+      #  extPrompt=0、extOK=0、keepHits=0、guardHits=0 —— 三轮真机复测同一
+      #  形态：所有 _TtC7Blinker* 主程序类上的钩一次都没触发，AVAudioSession
+      #  （系统类）与 BNArchive（独立框架）上的钩却都活着。设备上的 Blinker
+      #  主程序 build 与分析样本不同，按 mangled 类名挂的钩全挂空。
+      #  v1.6.19 改挂系统 Foundation 类 -[NSOperationQueue addOperation:]：
+      #  类名恒定，且 operation 尚未入队时不调 orig = 真正「什么都不做」，
+      #  不会像拦 start/main 那样让 NSOperationQueue 挂死。
+      #  check-v1619-system.py 的 S1-S12 全落在函数体 / 注册调用形态 /
+      #  /oka-xfer 值映射上；selftest-v1619.py 用 32 个破坏样本要求
+      #  **对应判据键精确变红** + 12 条判据全覆盖 + 5 个良性不误报。
+      - name: System queue gate (v1.6.19)
+        run: |
+          set -eu
+          python3 devkit/check-v1619-system.py Tweak.xm
+          python3 devkit/selftest-v1619.py
 
       - name: Build ${{ matrix.scheme }}
         run: |

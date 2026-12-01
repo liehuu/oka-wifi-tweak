@@ -1,6 +1,6 @@
 # Oka WiFi 传输增强（com.oka.wifitweak）
 
-针对 **Oka Files / Blinker 1.7.5**（`com.blinker.documents`）的越狱插件，实现八组功能（功能 4 桌面动态图标 v1.6.10 已移除，编号保留不变；功能 6 为 v1.6.11 新增，v1.6.12 修复其挂载不生效，v1.6.13 修复胶囊点击无响应，v1.6.14 修复首次点击必提示「没找到传输服务」并加点击反馈动画，v1.6.15 修复连接后胶囊状态在已连接/待连接之间来回跳；**功能 7 / 8 为 v1.6.16 新增的两项通用增强**：不再一进 App 就抢占音频会话（其它 App 的播放不再被打断）、点压缩包 / ipa 时先弹「是否解压」确认且解压后原文件保留；**v1.6.18 按真机复测结果给功能 8 补上引擎层收口**——v1.6.16/v1.6.17 五条 UI 钩在真机上一条都没触发（自证 extPrompt/extNoPath/keepHits 全 0），取证确认点选分发者不是 FilesBrowserController 而是 Blinker 分类的 FilesGridViewController、删原文件的根因是 BNArchive 解压引擎实例 ivar `unlinkOnSuccess`（不是 NSFileManager 调用），两层都改到根因上）：
+针对 **Oka Files / Blinker 1.7.5**（`com.blinker.documents`）的越狱插件，实现八组功能（功能 4 桌面动态图标 v1.6.10 已移除，编号保留不变；功能 6 为 v1.6.11 新增，v1.6.12 修复其挂载不生效，v1.6.13 修复胶囊点击无响应，v1.6.14 修复首次点击必提示「没找到传输服务」并加点击反馈动画，v1.6.15 修复连接后胶囊状态在已连接/待连接之间来回跳；**功能 7 / 8 为 v1.6.16 新增的两项通用增强**：不再一进 App 就抢占音频会话（其它 App 的播放不再被打断）、点压缩包 / ipa 时先弹「是否解压」确认且解压后原文件保留；**v1.6.18 按真机复测结果给功能 8 补上引擎层收口**——v1.6.16/v1.6.17 五条 UI 钩在真机上一条都没触发（自证 extPrompt/extNoPath/keepHits 全 0），取证确认点选分发者不是 FilesBrowserController 而是 Blinker 分类的 FilesGridViewController、删原文件的根因是 BNArchive 解压引擎实例 ivar `unlinkOnSuccess`（不是 NSFileManager 调用），两层都改到根因上）；**v1.6.19 装机再测后把「是否解压」提示改挂系统 Foundation 类**——v1.6.18 的 `/oka-xfer` 实锤 `engStart=2` / `engMain=2`（解压 operation 确实跑了）却 `engGrid=0` / `extPrompt=0`，三轮真机复测同一形态：所有 Blinker 主程序类上的钩一次都没触发，系统类与独立框架的钩却都活着 → 设备上的主程序 build 与分析样本不同，按 mangled 类名挂的钩全挂空，改挂唯一必经且类名恒定的 `-[NSOperationQueue addOperation:]`）：
 
 | # | 功能 | 效果 |
 |---|---|---|
@@ -11,7 +11,7 @@
 | 5 | 服务假死自愈（v1.6.7） | 开着 WiFi 传输放着不管，监听 socket 可能被系统回收而「假死」：实例 `isRunning` 仍报 YES、宿主显示「已连接」，但电脑网页打不开。v1.6.7 起每 45s 用**本地回环 connect 实测**端口（不读恒 YES 的 `isRunning`），回前台时也顺手探一次；确认死了就自动重放一次「关开」（同一条 hook 路，suspend=NO / 密码头 / 端口 fallback 全量补齐），90s 内不重复。可用 `ServiceHeal` 偏好关掉 |
 | 6 | 导航栏 WiFi 传输开关（v1.6.11 起，v1.6.12 修复挂载，v1.6.13 修复点击无响应，v1.6.14 修复首次点击 + 点击反馈动画，v1.6.15 修复连接后状态来回跳） | 文件列表页导航栏、左侧三条横线（侧边栏图标）右边的空白区加一颗胶囊开关，实时显示传输状态（**未开启 / 待连接 / 已连接 / 已停止**），点一下即开、再点即关。状态取自 GCDWebServer 的真实运行态与活跃连接数（`_activeConnections`），不是猜的；显示侧带滞回（单次采样不翻转）。详见「功能 6」节 |
 | 7 | 不再抢占音频会话（v1.6.16） | 进 App 不再打断其它 App 正在播放的音频。钩在 `AVAudioSession` 方法层：`setActive:YES` 直接假装成功（不真正激活），`setCategory:` 的 Playback / SoloAmbient / PlayAndRecord 一律改写为 Ambient（尊重静音键、不抢会话）。宿主自己要发声的场景可用 `AllowHostAudio=YES` 放行。详见「功能 7」节 |
-| 8 | 点压缩包先问「是否解压」，解压保留原件（v1.6.16，v1.6.17 补点文件总入口，v1.6.18 引擎层收口） | 点压缩包 / ipa 不再默默自动解压：先弹确认框，取消即什么都不做；确认后解压且**原文件保留**。v1.6.18 起原文件的保住有**两层防线**：keep-set 拦删除通道 + 引擎层强制解压引擎的 `unlinkOnSuccess=NO`（删原文件的真正根因开关）；点选弹窗改挂到真正的点选分发者 `FilesGridViewController` 上（v1.6.17 挂的入口真机上不被调用）。用户显式删除不受影响。`ArchivePrompt` / `KeepArchive` 可关。详见「功能 8」节 |
+| 8 | 点压缩包先问「是否解压」，解压保留原件（v1.6.16，v1.6.17 补点文件总入口，v1.6.18 引擎层收口，**v1.6.19 改挂系统层队列钩**） | 点压缩包 / ipa 不再默默自动解压：先弹确认框，取消即什么都不做；确认后解压且**原文件保留**。**v1.6.19 起提示挂 `-[NSOperationQueue addOperation:]`**（系统 Foundation 类，不依赖任何 Blinker 主程序类名）——v1.6.18 的真机自证实锤所有 `_TtC7Blinker*` 类钩挂空，设备 build 与分析样本不同；operation 尚未入队时不调原实现 = 真「什么都不做」，不会像拦 `start` / `main` 那样让队列挂死。原文件保住仍由**三层防线**保证：引擎层强制 `unlinkOnSuccess=NO` + keep-set 拦删除通道 + 守删启发式兜底。用户显式删除不受影响。`ArchivePrompt` / `KeepArchive` 可关。详见「功能 8」节 |
 
 > **v1.1.9：下载慢/被拦的真正根因已清除，并新增「最后修改时间」列。**
 >
@@ -362,7 +362,7 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 
 真正决定「item 会不会被画」的是 `nav.topViewController == vc`，不是非 nil。所以 v1.6.12 把判据换成这个，并补了 B/C 两条不依赖 `navigationItem` 的挂法：判不成栈顶时仍能让胶囊出现在蓝栏上。
 
-**同时补上了自证通道**：加 `GET /oka-xfer`，返回 `route`（走的是 A/B/C 哪条）、`host`（宿主类名）、`calls`（装挂被调了几次，0 = hook 根本没跑）、`taps`（胶囊被点了几次，0 = 手势没触发）、`ctlAlive` / `ctlInWindow`（胶囊是否还活着、是否真的在视图树上）、`frame`（实际几何）、`hidden` / `alpha`、`state`、`serverRunning`、`port`、`conns`（`_activeConnections` 原始值，-1 = 读不到）与 `grace`（距上次见到连接的秒数，负数 = latch 未启用）。理由是这次的教训：挂错了**没有任何痕迹可查**，用户只能说「没出现」，而本机既没有 clang（无法编译验证）也没有越狱设备（无法真机复现），只能靠静态反汇编推断，推错一次就是一个版本。有了这个接口，下次出问题打开 `http://<地址>/oka-xfer` 就能看到事实，不必再猜。**v1.6.16 起新增两组自证字段**：音频组 `audBlk`（激活被拦几次）/ `audPass`（放行几次）/ `audCat`（类别被改写几次）/ `audFrame`（/ `audOn` / `audAllow`）——进 App 仍然停掉别的音频时看这里：`audBlk` 一直 0 = 钩子没挂上或宿主走了别的会话路径；解压组 `extPrompt`（确认框弹了几次）/ `extOK` / `extCancel` / `extNoPath`（拿到入口但读不到原文件路径的次数）/ `keepHits`（keep-set 拦下删除几次）/ `keepLive`（当前 keep-set 内条目数）/ `extOn` / `keepOn`）——解压后原文件还在不在，看 `keepHits` 是否随解压增长。**v1.6.18 起再加一组装机自证**：`ver`（构建号，装机后**先核对它是不是 `v1.6.18`**——分不清「没生效」与「装的是旧版」等于没法排错）/ `engStart` / `engMain` / `engUnlinkOff`（引擎层收口是否活着）/ `engGrid`（点选钩是否被调用）/ `guardHits`（守删启发式拦下几次），逐字段判据见「功能 8」节。v1.6.15 起 `conns` / `grace` 专治「状态来回跳」：`grace` 为正且持续增大 = 滞回正在按设计兜着瞬时抖动；`conns` 一直在 0 而 `grace` 被反复刷新 = 有东西在冒充连接（探活自计数或宿主自身周期连接），那不再是显示层的问题。
+**同时补上了自证通道**：加 `GET /oka-xfer`，返回 `route`（走的是 A/B/C 哪条）、`host`（宿主类名）、`calls`（装挂被调了几次，0 = hook 根本没跑）、`taps`（胶囊被点了几次，0 = 手势没触发）、`ctlAlive` / `ctlInWindow`（胶囊是否还活着、是否真的在视图树上）、`frame`（实际几何）、`hidden` / `alpha`、`state`、`serverRunning`、`port`、`conns`（`_activeConnections` 原始值，-1 = 读不到）与 `grace`（距上次见到连接的秒数，负数 = latch 未启用）。理由是这次的教训：挂错了**没有任何痕迹可查**，用户只能说「没出现」，而本机既没有 clang（无法编译验证）也没有越狱设备（无法真机复现），只能靠静态反汇编推断，推错一次就是一个版本。有了这个接口，下次出问题打开 `http://<地址>/oka-xfer` 就能看到事实，不必再猜。**v1.6.16 起新增两组自证字段**：音频组 `audBlk`（激活被拦几次）/ `audPass`（放行几次）/ `audCat`（类别被改写几次）/ `audFrame`（/ `audOn` / `audAllow`）——进 App 仍然停掉别的音频时看这里：`audBlk` 一直 0 = 钩子没挂上或宿主走了别的会话路径；解压组 `extPrompt`（确认框弹了几次）/ `extOK` / `extCancel` / `extNoPath`（拿到入口但读不到原文件路径的次数）/ `keepHits`（keep-set 拦下删除几次）/ `keepLive`（当前 keep-set 内条目数）/ `extOn` / `keepOn`）——解压后原文件还在不在，看 `keepHits` 是否随解压增长。**v1.6.18 起再加一组装机自证**：`ver`（构建号，装机后**先核对它是不是 `v1.6.19`**——分不清「没生效」与「装的是旧版」等于没法排错）/ `engStart` / `engMain` / `engUnlinkOff`（引擎层收口是否活着）/ `engGrid`（点选钩是否被调用）/ `guardHits`（守删启发式拦下几次），**v1.6.19 再加系统层十三字段** `qHook / qSeen / qExtract / qPrompt / qOK / qCancel / qNoVC / qGrace / clsFBC / clsGrid / clsExt / engUnlinkSeen / startUnconfirmed`，逐字段判据见「功能 8」节。v1.6.15 起 `conns` / `grace` 专治「状态来回跳」：`grace` 为正且持续增大 = 滞回正在按设计兜着瞬时抖动；`conns` 一直在 0 而 `grace` 被反复刷新 = 有东西在冒充连接（探活自计数或宿主自身周期连接），那不再是显示层的问题。
 
 **闸门**：`devkit/check-navswitch.py`（17 条判据，全部落在函数体内并检查调用形态与顺序——不写「标识符存在」这类永真判据）+ `devkit/selftest-navswitch.py`（34 个破坏样本，每条都要求**对应判据键精确变红**；只断言「返回 1」会放过「A 判据误拦了 B 的样本、B 其实从未被验证」这种假绿）。另有 3 个良性扰动样本，防判据过严。v1.6.13 起每条样本还要过「剥注释后必须真的变了」的锚点校验（防注入打在注释行上、样本变假）；产物层同向判据在 `build.sh`：dylib 必须含 mangled 类名与四个状态文案。
 
@@ -432,7 +432,7 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 
 **局限（如实）**：宿主自己要播声音的场景（App 自带播放器 / 视频页）用的正是被拦的 `setActive:YES`，拦截后它们也可能不响。遇到就把 `AllowHostAudio` 设 YES（默认 NO = 拦）。另外 `UIBackgroundModes: audio` 是 App 自己的声明，本插件不动它——只是不再跟着激活会话。`BlockAudio` 设 `false` 可整体关掉本功能（回到「跟着宿主抢会话」的原版行为）；`AllowHostAudio` 设 `YES` 则只放行宿主自己的音频需求。
 
-### 功能 8 —— 点压缩包先问「是否解压」，解压后保留原件（v1.6.16，v1.6.17 补点文件总入口，v1.6.18 引擎层收口）
+### 功能 8 —— 点压缩包先问「是否解压」，解压后保留原件（v1.6.16，v1.6.17 补点文件总入口，v1.6.18 引擎层收口，v1.6.19 改挂系统层）
 
 用户反馈（原话）：「还有像压缩文件，ipa文件等，我点击时，他就会自动解压，我不需要，因为一般它解压了就把我原文件删了。给我个是否解压的提示即可，而且解压了也不要删除我的原文件」。
 
@@ -449,6 +449,8 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 
 上述 UI 层入口最终都汇入 `BNArchive.framework` 的解压操作（`MZAsyncExtractionOperation`）——v1.6.18 起引擎层才是删原文件的根因落点，见下。
 
+> **v1.6.19 口径更正**：上面这张表是**本地分析 IPA** 的静态取证结果，用来定位「若设备 build 与我们分析的样本一致，点选会怎么走」。三轮真机自证已经证明**用户设备上的 Blinker 主程序 build 与它不一致**（所有 `_TtC7Blinker*` 类钩计数恒 0）。所以 v1.6.19 起这张表只作为历史取证保留，**弹窗不再依赖其中任何一行**：唯一必经路径是系统层 `-[NSOperationQueue addOperation:]`（下表 clsFBC / clsGrid / clsExt 三个字段就是用来一次性判定「设备 build 与分析样本是否一致」的）。Blinker 类钩全部保留（无害，且提供类名命中自证），但不再是弹窗的必经路径。
+
 `Blinker3` 是 ObjC 分类，方法运行期并入 `_TtC7Blinker22FilesBrowserController` 类表；FSC = `FilesPathSelectionCordinator`。
 
 **v1.6.18 的真机教训（比 v1.6.17 更深一层）**：v1.6.17 集齐五个入口、本地闸门全绿、CI 全绿，用户装机后实测**「没有弹窗，而且照样解压后删除文件」**，`/oka-xfer` 自证 `extPrompt:0 / extNoPath:0 / keepHits:0`——三条 UI 钩一次都没触发。取证（从 Mach-O 的 selref 引用图得来，不是推测）：
@@ -456,6 +458,15 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 - **点选分发者根本不是 FilesBrowserController**。宿主的文件浏览有网格 / 列表两种展示，点选统一走 `-[FilesGridViewController collectionView:didSelectItemAtIndexPath:]`（`_TtC7Blinker23FilesGridViewController` 的 Blinker 分类提供），FBC 自身**没有任何 didSelect 方法**。v1.6.17 补的 `handleArchiveAction:` 只被**更多菜单构造器**引用，点文件行根本不经过它。→ v1.6.18 增加网格点选钩，并按 cell 的 `fileName` 扩展名判定——是压缩包才弹窗，非压缩包 / 拿不到名字原样放行（点图片视频绝不能被打扰）。
 - **删原文件的根因在解压引擎，不在 NSFileManager**。App 内嵌 `BNArchive.framework`，所有解压入口最终都建 `_TtC9BNArchive26MZAsyncExtractionOperation`（NSOperation 子类）跑解压；**解压成功那一刻引擎按实例 ivar `unlinkOnSuccess` 直接删原文件**——那是 Swift 侧 `NSUserDefaults` 扩展（ObjC 无 setter，只能按运行期偏移写）。删除发生在 keep-set 假设的通道之外，所以 v1.6.16/v1.6.17 的拦删除设计整层落空。→ v1.6.18 挂了引擎 `MZAsyncOperation` 的 `start` 与提取操作的 `main`，**只置开关、不拦流程**（拦住会让 NSOperation 永停 ready、队列挂死，症状比删原文件更糟）：把 `unlinkOnSuccess` 按 `ivar_getOffset` 置 NO。
 - **守删启发式兜底**：keep-set 拿不到路径的删除（网格点选那条路），由 `OkaGuardShouldBlock` 判定——确认过解压后 180s 内 + 删除目标是压缩包扩展名 + 非用户显式删除（bypass 30s 有效）→ 四个删除通道假装删除成功。用户自己显式删除不受影响。
+
+**v1.6.19 的真机教训（第三层：连"改到根因上"都不够——样本本身不对）**：v1.6.18 装机后用户实测**「还是一样，不弹是否解压」**，`/oka-xfer` 给出决定性数据：`ver:"v1.6.18"`（新版确实装了）、`engStart:2 / engMain:2`（BNArchive 解压 operation 真的跑了两次）、`engUnlinkOff:0`、`engGrid:0`、`extPrompt:0`、`extOK:0`、`keepHits:0`、`guardHits:0`。把这三组事实摆在一起，结论只有一条：
+
+- **系统类 / 独立框架的钩活着，Blinker 主程序的钩全挂空**。`AVAudioSession`（系统类，`audBlk:1` 证明在跑）与 `BNArchive`（独立 framework，`engStart/engMain` 证明在跑）都是正常命中；而所有 `_TtC7Blinker*` 上的 UI 钩（`engGrid`）**一次都没被调用**。这说明**用户设备上的 Blinker 主程序 build 与我本地分析的 IPA 不是同一个**——按 mangled 类名挂的钩，类找不到就是彻底静默，连报错都没有。三轮复测（v1.6.16 / v1.6.17 / v1.6.18）一直是这个形态，不是偶发。
+- **`engUnlinkOff:0` 是自证 bug，不是功能失败**。v1.6.18 写的是 `if (*raw) { *raw = 0; count++; }`——只在原值是 YES 时才计数。`unlinkOnSuccess` 默认就是 NO，所以这个计数**永远 0**，把「置成功了」和「压根没找到 ivar」混成同一个读数。v1.6.19 改为**无条件写 0**，另加 `engUnlinkSeen` 单独计「找到 ivar 几次」——一次分清这两种情况。
+- **对策：挂系统 Foundation 类，不再赌宿主类名**。`BNArchive.framework` 的 `__objc_selrefs` 里有 `addOperation:`，且有 `NSOperationQueue` / `MZOperationQueueManager.action: NSOperationQueue?` / `operations` / `operationCount` / `setMaxConcurrentOperationCount:` 等符号——解压 operation 必经 `-[NSOperationQueue addOperation:]`。这个类名**恒定**，且 operation 尚未入队时**不调原实现**就是真「什么都不做」（不会像拦 `start` / `main` 那样让 NSOperation 永停 ready、队列挂死）。取消即丢弃、原文件原地不动；确认才批量入队。
+- **`startUnconfirmed` 是留给下一轮的旁路探针**：若 `addOperation:` 钩从未命中却仍进了 `start`（`gQAddSeen == 0` 时 `gQStartUnconfirmed++`），说明该 build 直接 `[op start]` 绕过队列——下一轮装机一次定位，不必再猜。
+
+**这一轮的元教训**：v1.6.16 修"入口清单漏了真实入口"、v1.6.17 修"点选分发者搞错了类"、v1.6.18 修"删原文件的根因在另一个 framework 的 ivar 里"——三次都改到了"我认为的根因"上。v1.6.19 才承认第四种可能：**我分析的样本和用户装的不是同一个 build**。前三次的静态取证没有错，但它们描述的是我手上那份 IPA。这类失效没法靠"再读一遍反汇编"发现，只能靠**自证字段**（类名命中计数）来暴露——所以在按 mangled 类名挂钩注定不可靠的前提下，选择**不依赖宿主类名**的系统类挂点，才是能收敛的做法。
 
 **原文件身份 = 两个 ivar 互补快照**（FBC 的 ivars 表共 66 项，两个都在）：
 
@@ -465,6 +476,14 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 **v1.6.16 的真机教训（v1.6.17 修复的原因）**：v1.6.16 只快照了第一个 ivar、只 hook 了后四个入口。用户实测「点 ipa / zip 直接解压、原文件被删、没有任何提示」——根因是**点文件行走的是 `handleArchiveAction:`，这条路根本不经过更多菜单**：既没弹窗（钩子没挂它），keep-set 也是空的（`currentFileWithMoreAction` 从不更新），删除三通道无路径可拦。两个判据盲点各有归属：hook 清单漏了一个真实入口（闸门 X1 已从「四入口」扩到「五入口」），快照源漏了一个 ivar（新增闸门 X9 `extProminent` 钉 `OkaSnapshotProminentFile` 必须读 `prominentFile`）。快照值统一经 `OkaPathFromFileObject` 归一（支持 NSString / NSURL / path 选择器；iOS 15 class_ro 布局：ivars 字段在偏移 48、带 3 位 tag）。
 
 **确认弹窗**：五个入口命中后先弹 `UIAlertController`（标题 = 文件名，消息 = 「解压后保留原文件」），两个动作：**解压** / **取消**。取消即什么都不做，原文件原地不动。
+
+**确认弹窗的第二条路（v1.6.19，系统层，也是现在的主路）**：上面五个入口依赖宿主类名，v1.6.18 实测证明设备 build 上全部挂空。v1.6.19 改挂 `-[NSOperationQueue addOperation:]`：
+
+- **判定目标**：`[op isKindOfClass:MZAsyncExtractionOperation]` 才拦，其余一律原样放行（漏判会让 App 里所有异步 operation 全废，比原始 bug 更糟）。
+- **取消**：**不调原实现**，operation 从未入队 → 解压不发生、原文件原地不动。这是「点取消 = 真什么都不做」的唯一可靠实现。
+- **确认**：遍历 `gQPendingOps` 批量入队（同一次点击可能建多个 operation），并把能猜到的原文件路径塞进 keep-set。
+- **不重复弹窗**：`gQPromptShowing` 门控保证同一批只弹一次；确认后 `kOkaExtConfirmGrace` 宽限内的后续 operation 直接放行；取消后 `kOkaQBatchWindow`（2s）内的同批 operation 一并丢弃，不会连环弹。
+- **弹不出来怎么办**：取不到顶层 VC 时 `qNoVC++` 并**如实放行**（`OkaQDecide(YES)`）——绝不静默吞掉用户要的解压。
 
 **原文件保住（三层防线）**：
 
@@ -479,7 +498,7 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 
 **为什么拦「删除通道」而不是业务方法，以及 v1.6.18 为什么又能碰 `unlinkOnSuccess`**：App 的解压与删除走 Swift，其中删原文件那一步由解压引擎按 `NSUserDefaults` extension（ObjC 无 setter）读 `unlinkOnSuccess` 执行——既不能 hook 那个 Swift 方法，也不能拦它读的 defaults。v1.6.18 的做法是**运行期按 `class_getInstanceVariable` + `ivar_getOffset` 定位引擎实例上的这个 ivar 并写 NO**（不硬编码偏移，换编译选项也不静默失效）。这带来一个**如实局限**：keep 期内（300s）对 keep-set 内路径的任何删除都会被拦，包括别的流程（例如「移动到别处后清理源」）；启发式窗口（180s）内对压缩包扩展名的删除也会被拦——这正是保留原文件的目的。TTL / 窗口到点后自动恢复正常删除语义。另有 120s 宽限：解压过程中用户没有再次交互时，宽限内到达的删除放行（否则解压自己的中间文件也会被拦死）。
 
-**开关**：`ArchivePrompt`（默认 YES）关掉后六个入口直接走原版（恢复「点开就解压」的旧行为，含网格点选钩——它注册时就被这个开关 gate 住，关着时不挂载）；`KeepArchive`（默认 YES）关掉后不再置引擎开关、不再拦删除通道（恢复「解压即删原文件」）。
+**开关**：`ArchivePrompt`（默认 YES）关掉后**所有**确认入口直接走原版（恢复「点开就解压」的旧行为）——包括 v1.6.19 的系统层队列钩（`my_qAddOperation` 首行就判这个开关，关着时直接原样放行）、网格点选钩（注册时被 gate 住，关着时不挂载）与五个 UI 入口；`KeepArchive`（默认 YES）关掉后不再置引擎开关、不再拦删除通道（恢复「解压即删原文件」）。
 
 **自证字段**（`GET /oka-xfer`）：`extPrompt`（确认框弹了几次）/ `extOK` / `extCancel` / `extNoPath`（拿到入口但读不到原文件路径的次数，此时如实放行）/ `keepHits`（keep-set 拦下删除几次）/ `keepLive`（当前 keep-set 内条目数）/ `extOn` / `keepOn`。判据：解压后原文件没保住 → `keepHits` 没随解压增长；点开还是自动解压 → `extPrompt` 恒 0 = 钩子没生效。
 
@@ -487,12 +506,32 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 
 | 字段 | 含义 | 判据 |
 |---|---|---|
-| `ver` | 当前构建号（`OKA_BUILD_TAG`） | **先看它**：不是 `v1.6.18` = 装的是旧版，后面全部字段都不用看 |
+| `ver` | 当前构建号（`OKA_BUILD_TAG`） | **先看它**：不是 `v1.6.19` = 装的是旧版，后面全部字段都不用看 |
 | `engStart` | 引擎 `start` 钩被调次数 | 点过压缩包仍 0 = 框架名 / 类名对不上（App 换版了） |
 | `engMain` | 提取操作 `main` 钩被调次数 | 与 `engStart` 同步增长 = 引擎钩活着 |
-| `engUnlinkOff` | `unlinkOnSuccess` 被强制 NO 几次 | 0 = ivar 名 / 偏移写不到（框架换版） |
+| `engUnlinkOff` | `unlinkOnSuccess` **原本是 YES 被改掉**的次数 | v1.6.19 起这是「真的救过一次」的读数；恒 0 不代表失败，要看 `engUnlinkSeen` |
 | `engGrid` | 网格点选钩被调次数 | 点压缩包它是 0 = 点选不走这条路（展示样式变了） |
 | `guardHits` | 守删启发式拦下删除几次 | 解压后原文件还在但它为 0（且 `keepHits` 也是 0）= 两层都没接住，把这组值记下来反馈 |
+
+**v1.6.19 新增的十三组自证字段**（这一版弹窗走系统层，判读顺序就是从 `qHook` 到 `qCancel` 一路往下）：
+
+| 字段 | 含义 | 判据（装机后逐条看） |
+|---|---|---|
+| `qHook` | `-[NSOperationQueue addOperation:]` 钩注册成功（原实现指针非空） | **0 = 钩根本没挂上**（被别的插件抢先 / 系统类取不到），后面全部无意义 |
+| `qSeen` | `addOperation:` 被调用总次数 | 恒 0 而 `engStart` 在涨 = 该 build 直接 `[op start]`，绕过队列（见 `startUnconfirmed`） |
+| `qExtract` | 认出的目标是解压 operation 的次数 | 0 而 `qSeen` 在涨 = 类名对不上，operation 认不出来 |
+| `qPrompt` | 确认框弹了几次 | **点压缩包它是 0 = 没弹窗**，问题在 `qExtract` 或 VC 取不到（看 `qNoVC`） |
+| `qOK` | 点了「解压」几次 | 应随确认增长；不涨 = 确认分支没接上 |
+| `qCancel` | 点了「取消」几次 | 应随取消增长；涨了但照样解压 = 取消分支又调了原实现（v1.6.19 闸门 S6 钉这个） |
+| `qNoVC` | 拿不到顶层 VC、兜底放行几次 | >0 表示弹窗弹不出来（此时**如实放行**，不静默吞掉用户要的解压） |
+| `qGrace` | 确认宽限内直接放行几次 | 正常会涨（同批 operation 不重复弹窗）；远大于 `qOK` = 宽限太长 |
+| `clsFBC` | `NSClassFromString(FBC mangled)` 命中 | **一次判定设备 build 与我分析的样本是否一致**：`clsFBC/clsGrid` 为 0 而 `clsExt` 为 1 = 主程序不同版本，正是 v1.6.19 的成因 |
+| `clsGrid` | `FilesGridViewController` mangled 名命中 | 同上；0 = 设备上没有这个类（点选钩注定挂空） |
+| `clsExt` | `MZAsyncExtractionOperation` mangled 名命中 | 1 = 解压框架与我分析的一致（系统层方案的前提） |
+| `engUnlinkSeen` | 找到 `unlinkOnSuccess` ivar 的次数 | **>0 而 `engUnlinkOff` 为 0 = 开关本来就是 NO**（正常）；两者都 0 = ivar 名/框架变了，写不到 |
+| `startUnconfirmed` | `start` 触发时 `addOperation:` 钩从未命中 | >0 = 该 build 绕过队列直接 start —— 下一版改挂 `start` 前缀即可一次定位 |
+
+**判读顺序（照这个走，不要跳）**：`ver` → `qHook` → `qSeen` → `qExtract` → `qPrompt` → `qOK/qCancel`；分不清「设备 build 是否和我分析的一致」时看 `clsFBC/clsGrid/clsExt`。
 
 v1.6.17 装机复测的完整症状就是这套字段诊断出来的：`extPrompt/extNoPath/keepHits` 全 0（UI 钩没被触发）而 `audBlk:1`（tweak 明明活着）——钩子没挂错，是**路就走错了**。
 
@@ -800,6 +839,12 @@ sh devkit/build.sh arm64  iphoneos-arm    1.2.0   # 传统 rootful
    - **删除的根因在另一个 framework 的实例 ivar 里**：`BNArchive.framework` 的解压操作在成功那一刻按 `unlinkOnSuccess` 删原文件，不过插件拦的任何通道。NSFileManager / unlink 拦得再全，对这条路零覆盖。v1.6.18 改为运行期写引擎 ivar（`ivar_getOffset`，不硬编码）。
 
    另有一条**判据自身的教训**：修 v1.6.18 反证套件时发现「挂错类」的破坏样本（把类名尾笔改成 `...OperationX`）拦不住——闸门用的是子串包含（`want in group(1)`），加个尾巴仍然是它的子串，判据恒真。已改成 LookupClass 首参**整串全等**。与 3.6 同源：**枚举 / 子串判据永远比现实宽，能恒真的检查等于没有检查**。
+
+3.8. **样本本身和用户设备不是同一个 build——前三次「改到根因上」都还在这层假设里（v1.6.19）。** v1.6.18 装机后用户反馈「还是一样，不弹是否解压」，`/oka-xfer` 给出 `ver:"v1.6.18"` + `engStart:2 / engMain:2` + `engGrid:0 / extPrompt:0`。把这三个摆在一起只有一种解释：**系统类（`AVAudioSession`，`audBlk:1`）和独立 framework（`BNArchive`，`engStart/engMain`）的钩都活着，而所有 `_TtC7Blinker*` 主程序类的钩一次都没被调用**——用户装的 Blinker 主程序和我的分析样本不是同一个 build。按 mangled 类名挂钩，类不存在就是彻底静默，一句报错都没有。
+
+   这一条的残酷处在于**它无法通过"再读一遍反汇编"发现**：前三次的静态取证每一处都成立，但描述的是我手头那份 IPA。三个版本的修复方向（补入口 → 换分发者 → 挖 ivar 根因）都预设了"我在分析的就是用户跑的那份"。真正把它暴露出来的是**自证字段**——`engGrid` 恒 0 而 `engStart` 在涨，两个读数矛盾，才逼出「不是钩写错，是类根本不在」这个结论。
+
+   对策不是继续猜类名，而是**选一个不依赖宿主类名的挂点**：`-[NSOperationQueue addOperation:]`（系统 Foundation 类，类名恒定），并且新加 `clsFBC / clsGrid / clsExt` 三个类名命中自证字段，下次一眼就能看出"设备 build 与我分析的是否一致"。同时补 `startUnconfirmed`：若队列钩从未命中却仍进了 `start`，说明该 build 直接 `[op start]` 绕过队列——下一轮换挂点即可，不必再猜。
 4. **结构体成员名是判据级事实，凭印象写必炸（v1.6.16）。** `OkaFrameDesc`
    里写 `info.dli_sbase` 描述 dladdr 帧，本机没有 clang 编不出来，**CI macOS
    runner 首跑三个 job 全红**：`no member named 'dli_sbase' in 'struct dl_info'`。
@@ -887,7 +932,9 @@ sh devkit/build.sh arm64  iphoneos-arm    1.2.0   # 传统 rootful
 | `devkit/check-v1616-archive.py` | v1.6.16 起解压确认 + 原件保留闸门，9 条判据：**五入口**（v1.6.17 加点文件总入口 `handleArchiveAction:`）必须真注册且按**结构判据**认类（`my_archive` / `my_extractHere` / `my_fscExtractTo` 的类变量必须回溯到 `FILESBROWSER_CLASS_MANGLED` / `_TtC7Blinker28FilesPathSelectionCordinator`，不是裸 `find` 字符串）；必须有确认弹窗（`UIAlertController` + 「解压」action + `Cancel` 样式）；`OkaKeepAdd(path)` 必须**先于** `if (p) p();`（放进 keep-set 再放行解压，顺序反了会漏保）；删除三通道必须齐（NSFileManager 两个 remove + `dlsym` 取 unlink/unlinkat）且四个函数体都判 `OkaKeepHit`；两个显式删除钩必须先 `OkaKeepRemove` 再走原版（拦用户自己要删 = 插件的 bug）；两个偏好键必须读进全局；`OkaKeepHit` 命中必须写 TTL 续期、宽限放行必须含 `OkaKeepAdd`（续期缺失 = 长链路解压漏保）；**v1.6.17 起 X9 `extProminent`**：`my_archive` 必须调 `OkaSnapshotProminentFile`、后者必须读 ivar `prominentFile`（点文件行的当前文件只在这里，漏了 = 弹了也白弹） | `build.sh` 4-0e 段，随 Build 步骤执行 |
 | `devkit/selftest-v1616.py` | 上面两条闸门的反证：16 个破坏样本每个都要求**对应判据键精确变红**（如「拦截返回 NO」「unlink 符号名写错」「解压挂到错误的控制器上」「keep 续期删掉」「漏注册 handleArchiveAction:」「快照 ivar 名写错」），+ 4 个良性扰动不误报 + 磁盘 sha256 前后一致。实测 16/16 精确命中 | `build.sh` 4-0e 段，随 Build 步骤执行；本地可跑 |
 | `devkit/check-v1618-engine.py` | v1.6.18 引擎层收口闸门，8 条判据（X10~X17）：引擎 `MZAsyncOperation` 的 `start` 与提取操作的 `main`、网格点选 `collectionView:didSelectItemAtIndexPath:` 三处必须真注册（selector 字符串逐个核对，写错立刻红）；三个注册的类变量必须回溯到 LookupClass 首参**整串全等**的正确 mangled 名——**子串包含判据恒真**（把类名尾笔改成 `...OperationX` 仍含正确名前缀，这是修 v1.6.18 反证套件时实测出来的缺口，已改全等）；`OkaForceNoUnlink` 必须按 `ivar_getOffset` 写 ivar `"unlinkOnSuccess"` = 0 且 start / main 两个钩都调它（漏一个入口原文件照删）；网格点选钩必须按 `cell.fileName` 扩展名判定压缩包才走确认弹窗、非压缩包 / 拿不到名字原样放行（点图片视频不能被打扰）；扩展名集合必须含 ipa/zip/tar/rar/7z；`OkaGuardShouldBlock` 必须串起 `OkaLooksLikeArchivePath` + `kOkaGuardWindow` + `gExtConfirmedAt` 且四个删除通道都调它（keep-set 空的路唯一兜底）；显式删除两钩必须记 bypass；`/oka-xfer` 必须带 `ver`（值 = `OKA_BUILD_TAG`）+ engStart/engMain/engUnlinkOff/engGrid/guardHits 五个计数 | `build.sh` 4-0f 段；CI 的 Engine closure gate (v1.6.18) 同代码 |
-| `devkit/selftest-v1618.py` | 上面那个闸门的反证：14 个破坏样本每个都要求**对应判据键精确变红**（含「start 钩挂错类 / 网格钩挂错类」两个**子串陷阱样本**——类名尾笔加 X，真实笔误形态）+ 4 个良性注释扰动不误报 + 还原复跑磁盘 sha256 前后一致。实测 14/14 精确命中 | CI 的 Engine closure gate (v1.6.18)；本地可跑 |
+| `devkit/selftest-v1618.py` | 上面那个闸门的反证：15 个破坏样本每个都要求**对应判据键精确变红**（含「start 钩挂错类 / 网格钩挂错类」两个**子串陷阱样本**——类名尾笔加 X，真实笔误形态 + v1.6.18 hotfix 补的「id 转 void* 漏 __bridge」ARC 事故样本）+ 4 个良性注释扰动不误报 + 还原复跑磁盘 sha256 前后一致。实测 15/15 精确命中 | CI 的 Engine closure gate (v1.6.18)；本地可跑 |
+| `devkit/check-v1619-system.py` | v1.6.19 系统层解压确认闸门，12 条判据（S1~S12）：`OKA_BUILD_TAG` **整串全等** `v1.6.19` 且 `ver` 取宏；`my_qAddOperation` 必须注册到 `[NSOperationQueue class]` + `@selector(addOperation:)` + `&orig_qAddOperation`（**完整调用形态正则全等**——挂错类/selector 就是 v1.6.18 三轮挂空的原样复发）；`qHook` 必须基于 orig 指针三元式（恒 1 = 自证变摆设）；只拦 `MZAsyncExtractionOperation`、非目标**原样 orig 放行 + return**（漏判会让 App 所有异步 operation 全废）；`OkaQShowPrompt` 取不到 VC 必须 `OkaQDecide(YES)` 兜底 + `gQNoVC++`，且真有 present 与「解压/取消」两按钮；确认分支必须 `for batch` + 批量 orig + `OkaKeepAdd` + 设 `gExtConfirmedAt`，且 **orig 调用数恰好 1 且在 for 之后**（重复入队会崩、套进 `dispatch_sync` 会死锁）；取消分支**绝不**调 orig + 记 `gQDeclinedAt`（调了就是「点取消照样解压照删」的原始 bug）；`gQPendingOps` 收集 queue+op、`gQPromptShowing` 门控只弹一次、决策后 `removeAllObjects` + 复位、`kOkaQBatchWindow` 同批丢弃；确认宽限 `kOkaExtConfirmGrace` 内 orig 放行 + `gQGrace++`；`OkaForceNoUnlink` **无条件** `*raw = 0`（独立成行，不在 if 里，且禁止 `if (*raw)` 形态）+ `gEngUnlinkSeenCount++` + 保留 `if (old)` 计数 + `ivar_getOffset` + `(__bridge void *)`；`my_mzStart` 里 `gQAddSeen == 0` 时 `gQStartUnconfirmed++`；13 个 `/oka-xfer` 字段**值映射到正确计数变量**（张冠李戴 = 自证彻底失真）；新增函数体不得出现裸 `(void *)op` | `build.sh` 4-0g 段；CI 的 System queue gate (v1.6.19) 同代码 |
+| `devkit/selftest-v1619.py` | 上面那个闸门的反证：32 个破坏样本每个都要求**对应判据键精确变红**（含「注册挂错系统类尾笔加 X」「取消分支又调 orig」「orig 套进 for 之前」「unlink 回到 if(*raw) 条件写」四类真实事故形态）+ **12 条判据全覆盖检查**（一条没有破坏样本的规则 = 永远通过的规则，直接判失败）+ 5 个良性注释扰动不误报 + 还原复跑磁盘 sha256 前后一致。另要求每个样本**锚点恰好命中 1 次**且**注入后字节确实变了**（锚点重复会误改别处，样本失效）。实测 32/32 精确命中 | CI 的 System queue gate (v1.6.19)；本地可跑 |
 | `devkit/check-keepalive.py` + `selftest-keepalive.py` | v1.6.16 起外置的**音频保活负向闸门**（v1.6.0 起产物已无保活链，防回流）：只盯四个保活专属指纹——`AVAudioPlayer` / `setNumberOfLoops:` / `setVolume:` / `Happy Dreams.mp3`。**不**把 `AVAudioSession` 类名列入禁用（功能 7 拦音频必须引用它，v1.6.16 之前那版笼统清单会误杀新功能——假 FAIL 比漏报更能把人带偏）。反证：干净放过 + 4 指纹逐个变红 + AVAudioSession 类名按新口径放过 | `build.sh` dylib 产出后段，随 Build 步骤执行 |
 | `node --check web/oka-wifi.js` | 用真实 JS 解析器验语法（不是正则数括号）；runner 缺 node 时**明确报错**，不静默跳过 | CI 的 Web assets gate；本地可跑 |（不是正则数括号）；runner 缺 node 时**明确报错**，不静默跳过 | CI 的 Web assets gate |
 
@@ -1033,7 +1080,7 @@ v1.1.3 起插件**不输出任何系统日志**，所以判据一律看功能表
 | 胶囊显示「已停止」 | 服务对外报在跑但本地回环 connect 失败 = 假死（与功能 5 同一套探活口径），不是显示错误 | 点一下开关（先关后开），或直接依赖 v1.6.7 的自愈（90s 防抖）；若反复出现，多为路由器踢客户端 / Wi-Fi 漫游，考虑固定 IP 或用热点 |
 | 胶囊一直显示「待连接」，但电脑上网页已经打开过 | v1.6.15 起「已连接」带 25s latch 宽限：网页**开着**时会跳到已连接并保持；浏览器关掉 / keep-alive 到期后连接归零，最迟 25s 落回待连接。若网页开着仍恒显待连接：`_activeConnections` 的口径是「已建立的 HTTP 连接」，浏览器请求结束、进入 keep-alive 空闲或页面关闭后会归零，它不等于「有电脑连着」（这是如实反映，README「功能 6」已写明限度） | 已是 v1.6.15 还恒显待连接时，打开 `http://<地址>/oka-xfer` 看 `conns` / `grace` 自证：`conns > 0` 而屏上待连接 = 显示层没接上 latch（对照 `stateHysteresis` 判据）；`conns` 恒 0 = 连接确实不在（浏览器已关 / 从未建立），不是插件的错 |
 | **一进 App，别的 App 放的音乐就停** | 宿主的 `UIBackgroundModes: audio` + 启动链（GAD 广告 SDK / BNAudio）激活了 `AVAudioSession` | v1.6.16 起四个钩子拦在方法层：`setActive:YES` 假装成功不真激活、Playback/SoloAmbient/PlayAndRecord 一律改写为 Ambient。若宿主自己要播的声音也不响了（自带播放器 / 视频页），把 `AllowHostAudio` 设 YES 放行（默认拦）。连上传输后看 `http://<地址>/oka-xfer`：`audBlk` 一直 0 = 钩子没生效 |
-| 点压缩包 / ipa 就默默自动解压，解压完原文件还没了 | 点文件行（网格/列表展示）实际走 Blinker 分类的 `-[FilesGridViewController collectionView:didSelectItemAtIndexPath:]`——**不是** v1.6.16/v1.6.17 以为的 FBC 方法；更多菜单走 `Blinker3` 四个解压 selector；删原文件发生在解压成功那一刻，由 `BNArchive` 解压引擎按实例 ivar `unlinkOnSuccess` 执行，不过 NSFileManager / libc 删除通道 | v1.6.16 起先弹「是否解压」确认框（取消即什么都不做）；确认后 keep-set 保住原文件，删除三通道（NSFileManager 两个 remove + libc unlink/unlinkat）命中即假装删成功。v1.6.18 起再加引擎层收口：点选收口到 FilesGridViewController（按扩展名判定，只对压缩包弹窗）+ 解压引擎 `unlinkOnSuccess` 强制 NO + 守删启发式兜底。显式删除文件不受影响（删前先撤 keep + 记 bypass）。`ArchivePrompt=false` 恢复旧行为、`KeepArchive=false` 恢复「删原件」。**装的是 v1.6.16 还直解压？** v1.6.16 漏 hook 了点文件总入口；**v1.6.17 补齐五入口后装机实测仍然直解压直删**（根因更深：点选走 FilesGridViewController、删除根因在解压引擎 ivar `unlinkOnSuccess`，v1.6.18 两层都改到根因上）：先打开 `http://<地址>/oka-xfer` 核对 `ver` 是不是 `v1.6.18`——不是就升级，是则看 `engStart`/`engMain`/`engUnlinkOff`/`engGrid`/`guardHits` 五组新字段逐一定位（见「功能 8」节的自证表），原文件没保住时同时看 `keepHits` 是否随解压增长 |
+| 点压缩包 / ipa 就默默自动解压，解压完原文件还没了 | 点文件行（网格/列表展示）实际走 Blinker 分类的 `-[FilesGridViewController collectionView:didSelectItemAtIndexPath:]`——**不是** v1.6.16/v1.6.17 以为的 FBC 方法；更多菜单走 `Blinker3` 四个解压 selector；删原文件发生在解压成功那一刻，由 `BNArchive` 解压引擎按实例 ivar `unlinkOnSuccess` 执行，不过 NSFileManager / libc 删除通道 | **v1.6.19 起弹窗挂系统层**：`-[NSOperationQueue addOperation:]`（类名恒定，不依赖任何 Blinker 主程序类），取消即 operation 不入队、原文件原地不动；原文件保住仍是三层防线（引擎 `unlinkOnSuccess=NO` + keep-set 拦删除通道 + 守删启发式）。`ArchivePrompt=false` 恢复旧行为、`KeepArchive=false` 恢复「删原件」。**装的是旧版还直解压？** 打开 `http://<地址>/oka-xfer` 按序核对：① `ver` 不是 `v1.6.19` → 升级；② `qHook=0` → 队列钩没挂上（被别的插件抢先）；③ `qSeen` 恒 0 而 `engStart` 在涨 → 该 build 绕过队列直接 start（看 `startUnconfirmed`）；④ `qExtract=0` 而 `qSeen` 在涨 → operation 认不出来；⑤ `qPrompt=0` 而 `qExtract>0` → 弹窗没弹（看 `qNoVC`）；⑥ 分不清设备 build 与我分析样本是否一致 → 看 `clsFBC/clsGrid/clsExt`（`clsFBC/clsGrid` 为 0 而 `clsExt` 为 1 = 正是 v1.6.19 的成因）。原文件没保住时同时看 `keepHits` 与 `engUnlinkSeen`/`engUnlinkOff` 是否随解压增长 |
 | 点了胶囊没有「闪一下」的反馈 | v1.6.14 起点按即播 `okaFlashFeedback`（背景增亮 + 轻微放大 0.3s 收回）。没有即装的是 v1.6.13 及更早 —— 该版本无此动画 | 核对面板「插件版本」行；反馈动画只动胶囊自身背景 / 缩放，不碰状态圆点与文字，不会与每秒一次的状态渲染互相覆盖 |
 | **连接后胶囊在已连接/待连接（或待连接/已停止）之间自动来回切换** | v1.6.14 及更早用瞬时口径，三个根因：H1 `_activeConnections` 是瞬时值，浏览器 keep-alive 空档的单帧采样就把「已连接」打回「待连接」；H2 自己的探活回环 connect 可能自计数（冒充连接）；H3 单次探活失败即判「已停止」，下次成功又画回来。详见 README「功能 6」第 ⑤ 条 | **v1.6.15 已修**：已连接 25s latch 宽限（H1）+ 连续 2 次探活失败才判已停止（H3）+ latch 时间戳只在快路径刷新（H2）。真实断开最迟 25s 落回待连接、服务器真死最迟约 4s 判已停止——这两件事**不应该**再自动来回。若仍在跳，打开 `http://<地址>/oka-xfer`：`grace` 持续被刷新而 `conns` 恒 0 = 有东西在冒充连接（宿主自身在周期 stop/start 服务），把这俩值记下来反馈，那不是显示层能修的 |
 | 进出一次选择模式后开关消失 | 只挂 `viewDidLoad` 没挂 `viewWillAppear:`（`build.sh` 的 `bothHooks` 判据就是钉这个） | 确认装的是 v1.6.15 且构建未跳过闸门；跑 `python3 devkit/check-navswitch.py Tweak.xm` 应全绿 |
@@ -1139,7 +1186,7 @@ wifitweak/
     <key>ServiceHeal</key>       <true/>   <!-- 功能 5：服务假死自愈（回环探活 + 自动重放，v1.6.7） -->
     <key>BlockAudio</key>        <true/>   <!-- 功能 7：不抢占音频会话（进 App 不停别的 App 的音频，v1.6.16） -->
     <key>AllowHostAudio</key>    <false/>  <!-- 功能 7：放行宿主自己的音频（默认拦；宿主播放器不响时设 YES） -->
-<key>ArchivePrompt</key>     <true/>   <!-- 功能 8：点压缩包先问是否解压（v1.6.16，v1.6.18 起含网格点选路） -->
+<key>ArchivePrompt</key>     <true/>   <!-- 功能 8：点压缩包先问是否解压（v1.6.16，v1.6.19 起挂系统层 NSOperationQueue） -->
    <key>KeepArchive</key>      <true/>   <!-- 功能 8：解压后保留原文件、引擎 unlinkOnSuccess=NO + 拦删除通道（v1.6.16，v1.6.18 引擎层收口） -->
 </dict>
 ```

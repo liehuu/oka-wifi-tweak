@@ -249,7 +249,7 @@ echo "✓ v1.6.16 dylib 指纹齐全（音频类名 / 点文件+解压 action / 
 #     名字原样放行 —— 点图片视频绝不能被打扰；
 #   · 守删启发式 OkaGuardShouldBlock（确认解压后 180s 内 + 压缩包扩展名
 #     + 非用户显式删除 bypass 30s 有效）兜住 keep-set 拿不到路径的删除通道。
-# 判据 X10-X17 见 check-v1618-engine.py；反证 selftest-v1618.py：14 个破坏
+# 判据 X10-X17 见 check-v1618-engine.py；反证 selftest-v1618.py：15 个破坏
 #   样本逐个断言**目标判据键**变红 + 4 个良性不误报 + 还原复跑字节不变。
 if ! python3 "$ROOT/devkit/check-v1618-engine.py" "$ROOT/Tweak.xm"; then
   echo "✗ v1.6.18 引擎收口闸门未通过（点压缩包无提示 / 解压后原文件照删）"
@@ -259,7 +259,7 @@ if ! python3 "$ROOT/devkit/selftest-v1618.py"; then
   echo "✗ v1.6.18 反证未过（良性误报 / 破坏样本没让对应判据变红 / 磁盘文件被改动）"
   exit 1
 fi
-echo "✓ v1.6.18 引擎层收口：start/main 强制 unlinkOnSuccess=NO / 网格点选按扩展名弹窗 / 守删启发式+bypass（14 破坏反证通过）"
+echo "✓ v1.6.18 引擎层收口：start/main 强制 unlinkOnSuccess=NO / 网格点选按扩展名弹窗 / 守删启发式+bypass（15 破坏反证通过）"
 
 # dylib 侧指纹：收口赖以生效的 mangled 类名 / ivar 名 / 点选 selector。
 #   ObjC selector 走 __objc_methname；mangled 类名字面量与 "unlinkOnSuccess"
@@ -274,6 +274,41 @@ for sym in "_TtC9BNArchive16MZAsyncOperation" \
     || { echo "✗ dylib 缺 ${sym}（v1.6.18 对应收口会静默失效）"; exit 1; }
 done
 echo "✓ v1.6.18 dylib 指纹齐全（引擎基类 / 提取操作 / 网格点选类 + unlinkOnSuccess + didSelect）"
+
+# ---------- 4-0g) v1.6.19 系统层解压确认闸门（v1.6.18 装机复测取证后新增） ----------
+# v1.6.18 装机后 /oka-xfer 实锤 ver=v1.6.18（新版已装）、engStart=2 /
+#   engMain=2（BNArchive 解压 operation 确实跑了），而 engGrid=0、
+#   extPrompt=0、extOK=0、keepHits=0、guardHits=0 —— 三轮真机复测同一
+#   形态：所有 _TtC7Blinker* 主程序类上的钩一次都没触发，AVAudioSession
+#   （系统类）与 BNArchive（独立框架）上的钩却都活着。设备上的 Blinker
+#   主程序 build 与分析样本不同，按 mangled 类名挂的钩全挂空。
+# v1.6.19 改挂系统 Foundation 类 -[NSOperationQueue addOperation:]：类名
+#   恒定，且 operation 尚未入队时不调 orig = 真正「什么都不做」，不会像
+#   拦 start/main 那样让 NSOperationQueue 挂死。Blinker 类钩全部保留
+#   （无害，且提供类名命中自证），但不再是弹窗的必经路径。
+# 判据 S1-S12 见 check-v1619-system.py（12 条全落在函数体/注册形态/
+#   /oka-xfer 值映射上）；反证 selftest-v1619.py：32 个破坏样本逐个断言
+#   **目标判据键**变红 + 12 条判据全覆盖 + 5 个良性不误报 + 还原字节不变。
+if ! python3 "$ROOT/devkit/check-v1619-system.py" "$ROOT/Tweak.xm"; then
+  echo "✗ v1.6.19 系统层收口闸门未通过（点压缩包无提示 / 取消后照样解压 / 原文件照删）"
+  exit 1
+fi
+if ! python3 "$ROOT/devkit/selftest-v1619.py"; then
+  echo "✗ v1.6.19 反证未过（良性误报 / 破坏样本没让对应判据变红 / 判据无覆盖 / 磁盘文件被改动）"
+  exit 1
+fi
+echo "✓ v1.6.19 系统层收口：NSOperationQueue addOperation: 挂系统类 / 取消不入队 / 确认批量入队 / unlink 无条件置 NO（32 破坏反证通过）"
+
+# dylib 侧指纹：系统层收口赖以生效的 selector / 系统类名 / 新自证字段 key。
+#   ObjC selector 走 __objc_methname；hook 描述串与 @"qHook" 等 ObjC key
+#   走 __cstring，grep -a 可查（中文文案是 UTF-16LE，别拿中文当指纹 ——
+#   v1.6.12 首轮 CI 就栽在 UTF-8 grep 中文）。四项全为 v1.6.19 独有，
+#   少任何一个 = 这版系统层代码没真正编进产物。
+for sym in "addOperation:" "NSOperationQueue" "qHook" "startUnconfirmed"; do
+  grep -aq "$sym" "$BUILD/$NAME.dylib" \
+    || { echo "✗ dylib 缺 ${sym}（v1.6.19 系统层收口会静默失效）"; exit 1; }
+done
+echo "✓ v1.6.19 dylib 指纹齐全（addOperation: selector / NSOperationQueue / qHook / startUnconfirmed）"
 
 # ---------- 4-0b) v1.6.10 桌面动态图标防回流（防呆判据） ----------
 # 正向闸门（check-icon-switch.py / selftest-icon-gate.py）随功能移除

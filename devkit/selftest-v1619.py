@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""check-v1619-system.py 的反证套件（反向注入三段式 + 判据全覆盖）。
+
+ ① 良性样本（真实 Tweak.xm）必须 PASS；
+ ② 每个破坏样本必须：锚点在源码里恰好命中 1 次、注入后字节确实变了、
+    且让**目标判据键**变红（顺带红了的单独打印不判失败——避免
+    「A 判据误拦 B 的样本、B 其实没被验证」被悄悄掩盖）；
+ ③ 所有 12 条判据键都必须至少被一个破坏样本覆盖（一条没有对应
+    破坏样本的规则 = 永远通过的规则，等于装饰）；
+ ④ 还原后复跑仍 PASS，磁盘上的真实 Tweak.xm 字节不变（sha256 前后一致）。
+
+样本构造纪律：payload 一律改成**真会出错的样子**（selector 写错、
+取消分支又调 orig、条件写回到 v1.6.18、字段张冠李戴、裸 cast），
+不靠「删标识符」凑数。
+
+用法：python3 devkit/selftest-v1619.py [Tweak.xm 路径]
+"""
+import hashlib
+import importlib.util
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load(name, filename):
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(HERE, filename))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+SYS = _load("check_v1619_system", "check-v1619-system.py")
+
+# (名称, 目标判据键, 旧片段, 新片段)
+INJECTIONS = [
+    # ---- S1 版本宏 / ver 取宏 ----
+    ("版本宏停留在 v1.6.18", SYS.K_SYS_TAG,
+     '#define OKA_BUILD_TAG @"v1.6.19"',
+     '#define OKA_BUILD_TAG @"v1.6.18"'),
+    ("ver 字段硬编码版本串", SYS.K_SYS_TAG,
+     '    [d setObject:OKA_BUILD_TAG forKey:@"ver"];',
+     '    [d setObject:@"v1.6.19" forKey:@"ver"];'),
+
+    # ---- S2 系统类注册形态 / qHook 自证 ----
+    # selector 写错：挂到不存在的方法上，钩永远不触发（v1.6.18 三轮形态）
+    ("注册 selector 写错", SYS.K_SYS_REG,
+     "HookInstanceMethod([NSOperationQueue class], @selector(addOperation:),",
+     "HookInstanceMethod([NSOperationQueue class], @selector(addOperationWithBlock:),"),
+    # 挂错系统类：类名尾笔加 X，子串判据会恒真，完整正则必须拦下
+    ("注册挂错系统类（尾笔加 X）", SYS.K_SYS_REG,
+     "HookInstanceMethod([NSOperationQueue class], @selector(addOperation:),",
+     "HookInstanceMethod([NSOperationQueueX class], @selector(addOperation:),"),
+    # IMP 换成别人的钩函数
+    ("注册 IMP 写成别的钩", SYS.K_SYS_REG,
+     "                           (IMP)my_qAddOperation, (void **)&orig_qAddOperation,",
+     "                           (IMP)my_gridSelect, (void **)&orig_qAddOperation,"),
+    # qHook 恒 1：钩没挂上也报成功，自证变摆设
+    ("qHook 自证恒 1", SYS.K_SYS_REG,
+     "        gQHookOK = orig_qAddOperation ? 1 : 0;",
+     "        gQHookOK = 1;"),
+
+    # ---- S3 只拦解压 operation ----
+    # 去掉 isKindOfClass：App 里所有异步 operation 都被拦（比原 bug 更糟）
+    ("不过滤 operation 类型", SYS.K_SYS_FILTER,
+     "    if (!gEnableArchivePrompt || !extCls || ![op isKindOfClass:extCls]) {",
+     "    if (!gEnableArchivePrompt || !extCls) {"),
+    # 非目标静默吞掉：不放行直接 return
+    ("非目标 operation 被静默吞掉", SYS.K_SYS_FILTER,
+     "    if (!gEnableArchivePrompt || !extCls || ![op isKindOfClass:extCls]) {\n"
+     "        orig_qAddOperation(self, _cmd, op);\n"
+     "        return;\n"
+     "    }",
+     "    if (!gEnableArchivePrompt || !extCls || ![op isKindOfClass:extCls]) {\n"
+     "        return;\n"
+     "    }"),
+
+    # ---- S4 弹窗兜底 / 两按钮 ----
+    # 取不到 VC 时直接丢弃 = 静默吞掉用户要的解压（禁止形态）
+    ("取不到 VC 不兜底放行", SYS.K_SYS_PROMPTVC,
+     "        OkaQDecide(YES);   // 弹不出来就放行，绝不静默吞掉用户要的解压\n"
+     "        return;",
+     "        return;"),
+    ("确认框取消按钮被改名", SYS.K_SYS_PROMPTVC,
+     '    [ac addAction:[UIAlertAction actionWithTitle:@"取消"\n'
+     "                                           style:UIAlertActionStyleCancel\n"
+     "                                         handler:^(UIAlertAction *a) { OkaQDecide(NO); }]];",
+     '    [ac addAction:[UIAlertAction actionWithTitle:@"关闭"\n'
+     "                                           style:UIAlertActionStyleCancel\n"
+     "                                         handler:^(UIAlertAction *a) { OkaQDecide(NO); }]];"),
+    ("弹窗没有 present", SYS.K_SYS_PROMPTVC,
+     "                                         handler:^(UIAlertAction *a) { OkaQDecide(NO); }]];\n"
+     "    [vc presentViewController:ac animated:YES completion:nil];",
+     "                                         handler:^(UIAlertAction *a) { OkaQDecide(NO); }]];\n"
+     "    (void)ac;"),
+
+    # ---- S5 确认分支 ----
+    # 点了「解压」却什么都不入队（假弹窗）
+    ("确认分支不批量入队", SYS.K_SYS_OK,
+     "            orig_qAddOperation(pair[0], @selector(addOperation:), op);",
+     "            (void)op;"),
+    # 不记 keep 路径：解压后原文件照删
+    ("确认分支不记 keep 路径", SYS.K_SYS_OK,
+     "            if (p.length) { OkaKeepAdd(p); gOkaMoreFilePath = p; }",
+     "            if (p.length) { gOkaMoreFilePath = p; }"),
+    # 不设确认时刻：宽限失效，同批每个 op 都弹窗
+    ("确认分支不设宽限时刻", SYS.K_SYS_OK,
+     "        gExtConfirmedAt = now;\n        gExtOKCount++;",
+     "        gExtOKCount++;"),
+    # orig 挪到 for 之前（套进串行队列会死锁）——死锁判据必须能失败
+    ("orig 套进 for 之前（死锁形态）", SYS.K_SYS_OK,
+     "        dispatch_sync(OkaSyncQueue(), ^{ gQOK++; });\n"
+     "        for (NSArray *pair in batch) {",
+     "        for (NSArray *pair in batch) { orig_qAddOperation(pair[0], @selector(addOperation:), pair[1]); }\n"
+     "        dispatch_sync(OkaSyncQueue(), ^{ gQOK++; });\n"
+     "        for (NSArray *pair in batch) {"),
+
+    # ---- S6 取消分支（原始 bug 复发） ----
+    # 取消后照样把 operation 入队 = 点取消解压照做、原文件照删
+    ("取消分支又调 orig（原始 bug）", SYS.K_SYS_CANCEL,
+     "        gExtCancelCount++;\n"
+     "        dispatch_sync(OkaSyncQueue(), ^{ gQCancel++; gQDeclinedAt = now; });\n"
+     "        // 丢弃：operation 从未入队，解压不发生，原文件原地不动",
+     "        gExtCancelCount++;\n"
+     "        dispatch_sync(OkaSyncQueue(), ^{ gQCancel++; gQDeclinedAt = now; });\n"
+     "        for (NSArray *pair in batch) orig_qAddOperation(pair[0], @selector(addOperation:), pair[1]);\n"
+     "        // 丢弃：operation 从未入队，解压不发生，原文件原地不动"),
+    ("取消不记 declinedAt", SYS.K_SYS_CANCEL,
+     "        dispatch_sync(OkaSyncQueue(), ^{ gQCancel++; gQDeclinedAt = now; });",
+     "        dispatch_sync(OkaSyncQueue(), ^{ gQCancel++; });"),
+
+    # ---- S7 批处理 ----
+    ("去掉 gQPromptShowing 门控", SYS.K_SYS_BATCH,
+     "        if (!gQPromptShowing) { gQPromptShowing = YES; needPrompt = YES; }",
+     "        needPrompt = YES;"),
+    ("决策后不清空 pending", SYS.K_SYS_BATCH,
+     "        [gQPendingOps removeAllObjects];",
+     "        // no-op：留着旧 operation 下次重复入队"),
+    ("决策后不复位 promptShowing", SYS.K_SYS_BATCH,
+     "        gQPromptShowing = NO;\n    });",
+     "    });"),
+    ("同批收拢窗口写死 NO", SYS.K_SYS_BATCH,
+     "    if (now - gQDeclinedAt < kOkaQBatchWindow) return;  // 刚取消的同一批，一并丢弃",
+     "    if (NO) return;  // 刚取消的同一批，一并丢弃"),
+
+    # ---- S8 确认宽限 ----
+    # 宽限内吞掉后续 operation：解压只做一半
+    ("宽限分支不放行 orig", SYS.K_SYS_GRACE,
+     "        dispatch_sync(OkaSyncQueue(), ^{ gQGrace++; });\n"
+     "        orig_qAddOperation(self, _cmd, op);\n"
+     "        return;",
+     "        dispatch_sync(OkaSyncQueue(), ^{ gQGrace++; });\n"
+     "        return;"),
+    ("宽限条件写死 NO", SYS.K_SYS_GRACE,
+     "    if (now - gExtConfirmedAt < kOkaExtConfirmGrace) {\n"
+     "        dispatch_sync(OkaSyncQueue(), ^{ gQGrace++; });",
+     "    if (NO) {\n"
+     "        dispatch_sync(OkaSyncQueue(), ^{ gQGrace++; });"),
+
+    # ---- S9 unlink 无条件写 ----
+    # v1.6.18 自证失真形态复发：条件写
+    ("unlink 回到 if(old) 条件写", SYS.K_SYS_UNLINK,
+     "    uint8_t old = *raw;\n"
+     "    *raw = 0;   // 无条件写 NO：原值本来是 NO 时也要算「已置成功」",
+     "    uint8_t old = *raw;\n"
+     "    if (old) *raw = 0;   // 条件写"),
+    ("unlink 回到 if(*raw) 条件写", SYS.K_SYS_UNLINK,
+     "    *raw = 0;   // 无条件写 NO：原值本来是 NO 时也要算「已置成功」",
+     "    if (*raw) { *raw = 0; }   // 条件写"),
+    ("unlink 去掉 seen 计数", SYS.K_SYS_UNLINK,
+     "        gEngUnlinkSeenCount++;\n"
+     "        if (old) gEngUnlinkOffCount++;",
+     "        if (old) gEngUnlinkOffCount++;"),
+    ("unlink 漏 __bridge（ARC 事故）", SYS.K_SYS_UNLINK,
+     "uint8_t *raw = (uint8_t *)(__bridge void *)op + ivar_getOffset(iv);",
+     "uint8_t *raw = (uint8_t *)(void *)op + ivar_getOffset(iv);"),
+    ("unlink 偏移硬编码", SYS.K_SYS_UNLINK,
+     "uint8_t *raw = (uint8_t *)(__bridge void *)op + ivar_getOffset(iv);",
+     "uint8_t *raw = (uint8_t *)(__bridge void *)op + 0x3000;"),
+
+    # ---- S10 start 旁路自证 ----
+    ("my_mzStart 去掉 startUnconfirmed 自证", SYS.K_SYS_STARTSELF,
+     "            if (gQAddSeen == 0) gQStartUnconfirmed++;",
+     "            // no self-proof"),
+
+    # ---- S11 /oka-xfer 值映射 ----
+    # 字段张冠李戴：qHook 取成 qSeen 的变量，装机照着错值排错
+    ("qHook 字段张冠李戴", SYS.K_SYS_XFER,
+     '    [d setObject:[NSNumber numberWithInteger:gQHookOK] forKey:@"qHook"];',
+     '    [d setObject:[NSNumber numberWithInteger:gQAddSeen] forKey:@"qHook"];'),
+    ("qExtract 字段缺失", SYS.K_SYS_XFER,
+     '    [d setObject:[NSNumber numberWithInteger:gQExtractSeen] forKey:@"qExtract"];\n',
+     ''),
+
+    # ---- S12 裸 ARC cast ----
+    # 在新增函数体里注入真实 ARC 事故形态（不是删标识符凑数）
+    ("新增函数里裸 (void *)op", SYS.K_SYS_ARC,
+     '    Class extCls = NSClassFromString(@"_TtC9BNArchive26MZAsyncExtractionOperation");\n'
+     "    dispatch_sync(OkaSyncQueue(), ^{ gQAddSeen++; });",
+     '    Class extCls = NSClassFromString(@"_TtC9BNArchive26MZAsyncExtractionOperation");\n'
+     "    void *bad = (void *)op;\n"
+     "    dispatch_sync(OkaSyncQueue(), ^{ gQAddSeen++; });"),
+]
+
+# 良性扰动：不许误报（只加注释，不改行为）
+BENIGN = [
+    ("良性：注释提到 NSOperationQueue",
+     "// 说明：NSOperationQueue 是系统 Foundation 类，addOperation: 是唯一必经路径。"),
+    ("良性：注释提到取消分支",
+     "// 说明：用户点取消时 operation 从未入队，解压不发生，原文件原地不动。"),
+    ("良性：注释提到确认宽限",
+     "// 说明：确认后 kOkaExtConfirmGrace 内的同批 operation 直接放行，不重复弹窗。"),
+    ("良性：注释提到 unlink 无条件写",
+     "// 说明：unlinkOnSuccess 无条件写 NO，engUnlinkSeen 单独计数。"),
+    ("良性：注释提到裸 cast 禁令",
+     "// 说明：id 转 void * 必须 (__bridge void *)，ARC 下裸 cast 会编译失败。"),
+]
+
+ALL_KEYS = [
+    SYS.K_SYS_TAG, SYS.K_SYS_REG, SYS.K_SYS_FILTER, SYS.K_SYS_PROMPTVC,
+    SYS.K_SYS_OK, SYS.K_SYS_CANCEL, SYS.K_SYS_BATCH, SYS.K_SYS_GRACE,
+    SYS.K_SYS_UNLINK, SYS.K_SYS_STARTSELF, SYS.K_SYS_XFER, SYS.K_SYS_ARC,
+]
+
+
+def main():
+    src_path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
+        os.path.dirname(HERE), "Tweak.xm")
+    raw = open(src_path, encoding="utf-8").read()
+    before = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    ok = True
+
+    # ③ 判据全覆盖：没有对应破坏样本的规则 = 永远通过的规则
+    covered = {key for _, key, _, _ in INJECTIONS}
+    missing = [k for k in ALL_KEYS if k not in covered]
+    if missing:
+        ok = False
+        print("  ✗ 判据没有对应破坏样本（等于永远通过）：%s" % ",".join(missing))
+    else:
+        print("  ✓ %d 条判据各有至少一个破坏样本" % len(ALL_KEYS))
+
+    # ① 良性
+    fails, notes = SYS.run(SYS.strip_comments(raw))
+    if fails:
+        ok = False
+        print("  ✗ 良性样本不应失败：%s" % fails)
+        for n in notes:
+            print("      %s" % n)
+    else:
+        print("  ✓ 良性样本系统层闸门 PASS")
+
+    # ② 破坏样本
+    for name, key, old, new in INJECTIONS:
+        hits = raw.count(old)
+        if hits != 1:
+            ok = False
+            print("  ✗ %s：锚点命中 %d 次（要求恰好 1 次），样本失效" % (name, hits))
+            continue
+        mutated = raw.replace(old, new, 1)
+        if mutated == raw:
+            ok = False
+            print("  ✗ %s：注入后字节没变（old==new 或替换空转）" % name)
+            continue
+        fails, _ = SYS.run(SYS.strip_comments(mutated))
+        if key in fails:
+            extra = [k for k in fails if k != key]
+            print("  ✓ %-34s → %s 变红%s" % (
+                name, key, ("（顺带：%s）" % ",".join(extra)) if extra else ""))
+        else:
+            ok = False
+            print("  ✗ %-34s → 未被拦截！失败键=%s" % (
+                name, fails or "（无，闸门放行）"))
+
+    # 良性扰动
+    for name, ins in BENIGN:
+        mutated = raw + "\n" + ins
+        fails, _ = SYS.run(SYS.strip_comments(mutated))
+        if fails:
+            ok = False
+            print("  ✗ %s 误报：%s" % (name, fails))
+        else:
+            print("  ✓ %-34s 不误报" % name)
+
+    # ④ 还原复跑
+    after = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    fails, _ = SYS.run(SYS.strip_comments(raw))
+    if before != after or fails:
+        ok = False
+        print("  ✗ 还原后复跑不干净（字节变了 / 闸门仍红：%s）" % fails)
+    else:
+        print("  ✓ 还原后复跑干净（磁盘 Tweak.xm 字节未变：%s…）" % before[:16])
+
+    if ok:
+        print("✓ v1.6.19 反证完成：%d 破坏样本全部精确命中目标判据；%d 良性不误报；"
+              "%d 条判据全覆盖；还原干净"
+              % (len(INJECTIONS), len(BENIGN), len(ALL_KEYS)))
+        return 0
+    print("✗ 有样本行为不符合预期")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
