@@ -232,6 +232,49 @@ for sym in "AVAudioSession" "handleArchiveAction:" "handleExtractHereAction:" \
 done
 echo "✓ v1.6.16 dylib 指纹齐全（音频类名 / 点文件+解压 action / 删除通道 selector；v1.6.17 起含 handleArchiveAction:）"
 
+# ---------- 4-0f) v1.6.18 引擎层收口闸门（v1.6.17 装机复测取证后新增） ----------
+# 用户实测 v1.6.17：点 ipa/zip 不弹窗、解压后原文件照删，/oka-xfer 自证
+#   extPrompt/extNoPath/keepHits 全 0 —— v1.6.16/v1.6.17 的五条 UI 钩
+#   一次都没触发。取证结论（不是猜测，从 Mach-O selref 引用图得来）：
+#   ① 点选不走 FilesBrowserController（它没有任何 didSelect 方法），
+#      走 Blinker 分类提供的 FilesGridViewController
+#      collectionView:didSelectItemAtIndexPath:；
+#   ② 删除根因在 BNArchive 解压引擎实例 ivar unlinkOnSuccess（Swift
+#      NSUserDefaults 扩展，ObjC 无 setter），不是插件拦 NSFileManager
+#      能堵住的调用 —— 在解压成功那一刻发生，根本不过插件设想的路径。
+# v1.6.18 三层收口：
+#   · 引擎 start/main 钩**只置开关不拦流程**（拦住会让 NSOperation 永停
+#     ready、队列挂死，症状比原文件被删更糟）；
+#   · 网格点选钩按 cell.fileName 扩展名判定压缩包才弹窗，非压缩包/拿不到
+#     名字原样放行 —— 点图片视频绝不能被打扰；
+#   · 守删启发式 OkaGuardShouldBlock（确认解压后 180s 内 + 压缩包扩展名
+#     + 非用户显式删除 bypass 30s 有效）兜住 keep-set 拿不到路径的删除通道。
+# 判据 X10-X17 见 check-v1618-engine.py；反证 selftest-v1618.py：14 个破坏
+#   样本逐个断言**目标判据键**变红 + 4 个良性不误报 + 还原复跑字节不变。
+if ! python3 "$ROOT/devkit/check-v1618-engine.py" "$ROOT/Tweak.xm"; then
+  echo "✗ v1.6.18 引擎收口闸门未通过（点压缩包无提示 / 解压后原文件照删）"
+  exit 1
+fi
+if ! python3 "$ROOT/devkit/selftest-v1618.py"; then
+  echo "✗ v1.6.18 反证未过（良性误报 / 破坏样本没让对应判据变红 / 磁盘文件被改动）"
+  exit 1
+fi
+echo "✓ v1.6.18 引擎层收口：start/main 强制 unlinkOnSuccess=NO / 网格点选按扩展名弹窗 / 守删启发式+bypass（14 破坏反证通过）"
+
+# dylib 侧指纹：收口赖以生效的 mangled 类名 / ivar 名 / 点选 selector。
+#   ObjC selector 走 __objc_methname；mangled 类名字面量与 "unlinkOnSuccess"
+#   走 __cstring，grep -a 可查。少任何一个 = 对应收口在产物里不存在，
+#   装机后就是 v1.6.17 的老形态（无提示、原文件照删）。
+for sym in "_TtC9BNArchive16MZAsyncOperation" \
+           "_TtC9BNArchive26MZAsyncExtractionOperation" \
+           "_TtC7Blinker23FilesGridViewController" \
+           "unlinkOnSuccess" \
+           "collectionView:didSelectItemAtIndexPath:"; do
+  grep -aq "$sym" "$BUILD/$NAME.dylib" \
+    || { echo "✗ dylib 缺 ${sym}（v1.6.18 对应收口会静默失效）"; exit 1; }
+done
+echo "✓ v1.6.18 dylib 指纹齐全（引擎基类 / 提取操作 / 网格点选类 + unlinkOnSuccess + didSelect）"
+
 # ---------- 4-0b) v1.6.10 桌面动态图标防回流（防呆判据） ----------
 # 正向闸门（check-icon-switch.py / selftest-icon-gate.py）随功能移除
 #   一并删除；守住「不再回来」的负向判据在 2b) 段（源码 + 产物 + 反证）。
