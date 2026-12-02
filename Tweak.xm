@@ -267,7 +267,7 @@
 //     修：两个出口都清（取消 → 立刻清；确认 → my_mzMain 返回后清，保留）。
 //     OkaCleanupZipLinks 幂等，两条路都调安全。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.26"
+#define OKA_BUILD_TAG @"v1.6.27"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -369,11 +369,13 @@ static BOOL gEnableWebPasswordUI = YES;
 // use of undeclared identifier。本工程第三次顺序错，前两次是
 // orig_avSetCategory 前向声明与裸 id→void* cast。）
 static BOOL      gEnableNoZipRename = YES; // plist NoZipRename 总闸
+static NSString *gZipRenameMode = @"link"; // v1.6.27 "link"(默认) | "block"
 static NSInteger gZipRenameSeen     = 0;   // 认出「自动改名成 .zip」的次数
 static NSInteger gZipRenameLinkOK   = 0;   // 已用 link 保住原名的次数
 static NSInteger gZipRenameFallback = 0;   // link 失败、退回原 move/copy 的次数
 static NSMutableArray *gOkaZipLinkPaths = nil;  // v1.6.25 待清理的 .zip 路径
 static NSInteger gZipCleanupCount = 0;          // v1.6.25 已清掉的 .zip 名字数
+static NSInteger gZipRenameBlocked = 0;         // v1.6.27 block 模式下拦掉的次数
 
 // App 内保存设置用 NSUserDefaults（沙箱内，一定可写）。
 //   kPrefsPath 在 /var/mobile/Library/Preferences/，位于 App 沙箱之外，
@@ -430,6 +432,12 @@ static void LoadPrefs(void) {
     if (d[@"AllowHostAudio"]) gAllowHostAudio     = [d[@"AllowHostAudio"] boolValue];
     if (d[@"ArchivePrompt"])  gEnableArchivePrompt = [d[@"ArchivePrompt"] boolValue];
     if (d[@"NoZipRename"])    gEnableNoZipRename   = [d[@"NoZipRename"] boolValue];
+    // v1.6.27：link（默认，解压必然能跑）/ block（不建 .zip，但若 App 仍拿
+    //   .zip 路径解压就会失败 —— 留给装机验证）。
+    if ([d[@"NoZipRenameMode"] isKindOfClass:[NSString class]]
+        && [((NSString *)d[@"NoZipRenameMode"]) length]) {
+        gZipRenameMode = [(NSString *)d[@"NoZipRenameMode"] copy];
+    }
     if (d[@"EnableFixedAddr"])   gEnableFixedAddr   = [d[@"EnableFixedAddr"] boolValue];
     if (d[@"EnableFixedPort"])   gEnableFixedPort   = [d[@"EnableFixedPort"] boolValue];
     if (d[@"FixedPort"]) {
@@ -3857,6 +3865,15 @@ static BOOL OkaIsAutoZipRename(NSString *src, NSString *dst) {
 
 static void OkaZipRenameDivert(NSString *src, NSString *dst, BOOL *out_OK) {
     dispatch_sync(OkaSyncQueue(), ^{ gZipRenameSeen++; });
+    // ★ v1.6.27 block 模式：压根不创建 .zip，让用户完全看不到它。
+    //   这是用户 v1.6.25 装机后的新诉求（不要出现，而不是出现后删）。
+    //   风险如实说：若 App 的解压 operation 仍拿 .zip 路径，解压会失败 ——
+    //   这正是要用这一轮装机验证的点，所以两种模式都能切回（plist）。
+    if ([gZipRenameMode isEqualToString:@"block"]) {
+        dispatch_sync(OkaSyncQueue(), ^{ gZipRenameBlocked++; });
+        if (out_OK) *out_OK = YES;   // 对 App 假装 move 成功；文件保持原名
+        return;
+    }
     const char *s = [src fileSystemRepresentation];
     const char *t = [dst fileSystemRepresentation];
     if (s && t && link(s, t) == 0) {
@@ -4342,6 +4359,11 @@ static id OkaXferDiagResponse(void) {
     //   （link 出来的都清干净了）；小于它 = 还有 .zip 留在目录里
     //   （解压 operation 没走 my_mzMain，或用户提前退了 App）。
     [d setObject:[NSNumber numberWithInteger:gZipCleanupCount] forKey:@"zipCleanup"];
+    // v1.6.27：当前模式 + block 拦了多少次。装机一看就知道跑的是哪种：
+    //   zipRenameMode="link"  → 老行为（zip 短暂存在后清掉）
+    //   zipRenameMode="block" → 新行为（zip 不出现；若解压失败就是这个模式）
+    [d setObject:gZipRenameMode forKey:@"zipRenameMode"];
+    [d setObject:[NSNumber numberWithInteger:gZipRenameBlocked] forKey:@"zipRenameBlocked"];
     [d setObject:[NSNumber numberWithInteger:gQNoVC] forKey:@"qNoVC"];
     [d setObject:[NSNumber numberWithInteger:gQGrace] forKey:@"qGrace"];
     [d setObject:[NSNumber numberWithInteger:gQClsFBC] forKey:@"clsFBC"];

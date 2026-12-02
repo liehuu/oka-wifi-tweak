@@ -404,6 +404,32 @@ def run(code):
                     "用户点取消时 operation 从未入队、main 不跑 → link 出来的 "
                     ".zip 永远清不掉。取消是最高频路径，这条漏了等于白做。")
 
+    # ---- S9e v1.6.27 block 模式：让 zip 压根不出现 ----
+    # 用户 v1.6.25 装机后新诉求：不要 zip 出现，而不是出现后删。
+    # v1.6.24 实测 qOK=0 而 zip 仍出现 → 改名与「是否解压」解耦，
+    # 所以「解压是否还需要 .zip 路径」是可独立验证的问题。
+    # 但直接拦有未验证风险（App 若仍拿 .zip 解压会失败），故给两种模式、
+    # 用 plist 切回，并用这一轮装机定论。
+    if not re.search(r'OkaZipRenameDivert\(NSString \*src, NSString \*dst, BOOL \*out_OK\)', code):
+        bad(K_SYS_BATCH, "v1.6.27 找不到 OkaZipRenameDivert 定义。")
+    # block 分支必须存在
+    if not re.search(r'if\s*\(\s*\[gZipRenameMode isEqualToString:@"block"\]\s*\)', code):
+        bad(K_SYS_BATCH,
+            "v1.6.27 没有 block 分支：只能「建 .zip 再删」，用户看不到"
+            "「压根不出现」这个选项 —— 而那是 v1.6.25 装机后的新诉求。")
+    # plist 必须能切回
+    # 必须查**实际读取那一行**（d[@"NoZipRenameMode"] → gZipRenameMode），
+    # 而不是查全局有没有这个字样 —— 只改 if 条件、赋值还在时，
+    # 字样检查照样通过（今天实测踩到）。
+    if not re.search(r'gZipRenameMode\s*=\s*\[\(NSString \*\)d\[@"NoZipRenameMode"\]\s*copy\]', code):
+        bad(K_SYS_BATCH,
+            "v1.6.27 没有 plist NoZipRenameMode：block 模式一旦解压失败，"
+            "用户没法切回 link 模式，插件失去可回退性。")
+    if "gZipRenameBlocked++" not in code:
+        bad(K_SYS_BATCH,
+            "block 分支没有 gZipRenameBlocked 计数：装机时分不清"
+            "「没触发」与「触发了但拦不住」。")
+
     # ---- S10 start 自证「直接 start 绕过队列」 ----
     st = _fn_body(code, "static void my_mzStart(")
     if st is None:

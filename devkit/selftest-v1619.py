@@ -233,6 +233,25 @@ INJECTIONS = [
      "        }",
      "        /* 什么都不删 */"),
 
+    # ---- S9e v1.6.27 block 模式 ----
+    # 删掉 block 分支 → 只剩 link 一条路，用户没得选
+    ("v1.6.27 删掉 block 分支", SYS.K_SYS_BATCH,
+     '    if ([gZipRenameMode isEqualToString:@"block"]) {',
+     '    if (NO) {'),
+    # plist 切不回 → block 失败就锁死
+    # 必须连**赋值行**一起去掉：只改 if 条件、赋值还在时，
+    # 收紧后的判据（查 gZipRenameMode = ...copy 那一行）照样通过。
+    ("v1.6.27 去掉 plist NoZipRenameMode", SYS.K_SYS_BATCH,
+     '    if ([d[@"NoZipRenameMode"] isKindOfClass:[NSString class]]\n'
+     '        && [((NSString *)d[@"NoZipRenameMode"]) length]) {\n'
+     '        gZipRenameMode = [(NSString *)d[@"NoZipRenameMode"] copy];\n'
+     '    }',
+     '    /* plist 读取整段删除 */'),
+    # block 不计数 → 分不清触发与否
+    ("v1.6.27 block 分支不计数", SYS.K_SYS_BATCH,
+     "        dispatch_sync(OkaSyncQueue(), ^{ gZipRenameBlocked++; });",
+     "        /* 不计数 */"),
+
     # ---- S10 start 旁路自证 ----
     ("my_mzStart 去掉 startUnconfirmed 自证", SYS.K_SYS_STARTSELF,
      "            if (gQAddSeen == 0) gQStartUnconfirmed++;",
