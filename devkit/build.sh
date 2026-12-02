@@ -343,12 +343,11 @@ echo "✓ v1.6.20 收口：音频真激活+Ambient / autoUnlink 压制 / 守删�
 # dylib 侧指纹：本版赖以生效的字符串必须是 ASCII（中文在 Mach-O 里是
 # UTF-16LE，UTF-8 grep 找不到 —— v1.6.12 首轮 CI 就栽在这）。
 #   autoUnlink key / removefile 符号 / delCalls 字段 / withOptions selector
-for sym in "Compressing.Setting.AutoUnlink" "removefile" "removefileat" \
-           "delCalls" "delHits" "setCategory:withOptions:error:"; do
-  grep -aq "$sym" "$BUILD/$NAME.dylib" \
-    || { echo "✗ dylib 缺 ${sym}（v1.6.20 对应收口会静默失效）"; exit 1; }
-done
-echo "✓ v1.6.20 dylib 指纹齐全（autoUnlink key / removefile 族 / delCalls 自证 / withOptions selector）"
+# v1.6.22：原「保留原文件」那套（autoUnlink key / removefile 族 / delCalls）
+# 已按用户要求撤除，指纹只留还在用的音频第四入口。
+grep -aq "setCategory:withOptions:error:" "$BUILD/$NAME.dylib" \
+  || { echo "✗ dylib 缺 setCategory:withOptions:error:（音频降级漏一条路）"; exit 1; }
+echo "✓ v1.6.22 dylib 指纹：setCategory:withOptions:error: 在（保留原文件指纹已撤）"
 
 # ---------- 4-0i) v1.6.21 弹窗规律 + autoUnlink 自证闸门 ----------
 # v1.6.20 装机数据：qExtract=11 / qPrompt=9 / qCancel=9 / qOK=0，
@@ -376,11 +375,60 @@ echo "✓ v1.6.21 收口：同批丢弃按文件区分 + qBatchDrop 可见 / aut
 # dylib 侧指纹（全 ASCII，避开中文 UTF-16LE 坑）。
 #   gQDeclinedPath / gQBatchDrop / gOkaAutoUnlinkWasOn 是 v1.6.21 独有，
 #   且必须是**函数内引用**才会被编进去 —— 所以同时校验字段 key。
-for sym in "qBatchDrop" "autoUnlinkWasOn" "gQDeclinedPath" "gQBatchDrop"; do
+# v1.6.22：autoUnlinkWasOn 随「保留原文件」功能撤除；弹窗判据相关三个仍在。
+for sym in "qBatchDrop" "gQDeclinedPath" "gQBatchDrop"; do
   grep -aq "$sym" "$BUILD/$NAME.dylib" \
-    || { echo "✗ dylib 缺 ${sym}（v1.6.21 对应修正会静默失效）"; exit 1; }
+    || { echo "✗ dylib 缺 ${sym}（同批丢弃判据会静默失效）"; exit 1; }
 done
-echo "✓ v1.6.21 dylib 指纹齐全（qBatchDrop / autoUnlinkWasOn / gQDeclinedPath / gQBatchDrop）"
+echo "✓ v1.6.22 dylib 指纹：qBatchDrop / gQDeclinedPath / gQBatchDrop 在"
+# ---------- 4-0j) v1.6.22 撤除「保留原文件」后的闸门组合 ----------
+# 用户确认：原版本来就不删原文件，v1.6.16 起的 keep-set / 守删启发式 /
+#   unlinkOnSuccess 压制 / 六个删除通道拦截全是在解决不存在的问题，且给
+#   App 带来误伤风险 —— 整套撤除（约 290 行）。
+# 闸门同步：三个原闸门里守「保留原文件」的判据（X4/X5/X6/X7-KeepArchive/X8、
+#   X12/X15/X16、S9）已删，对应破坏样本也删；保留「弹窗确认」的全部判据 ——
+#   那是用户唯一还要的功能，不能跟着丢。
+if ! python3 "$ROOT/devkit/check-v1616-archive.py" "$ROOT/Tweak.xm"; then
+  echo "✗ v1.6.22 解压确认闸门未通过（五入口 / 挂类 / 弹窗 / prominentFile 快照 / ArchivePrompt 偏好）"
+  exit 1
+fi
+if ! python3 "$ROOT/devkit/selftest-v1616.py"; then
+  echo "✗ v1.6.22 解压反证未过"
+  exit 1
+fi
+if ! python3 "$ROOT/devkit/check-v1618-engine.py" "$ROOT/Tweak.xm"; then
+  echo "✗ v1.6.22 引擎/弹窗闸门未通过（三钩注册 / 网格点选扩展名判定 / ver 自证）"
+  exit 1
+fi
+if ! python3 "$ROOT/devkit/selftest-v1618.py"; then
+  echo "✗ v1.6.22 引擎反证未过"
+  exit 1
+fi
+if ! python3 "$ROOT/devkit/check-v1619-system.py" "$ROOT/Tweak.xm"; then
+  echo "✗ v1.6.22 系统层闸门未通过（addOperation: 注册 / 取消不入队 / 同批收拢 / 字段映射）"
+  exit 1
+fi
+if ! python3 "$ROOT/devkit/selftest-v1619.py"; then
+  echo "✗ v1.6.22 系统层反证未过"
+  exit 1
+fi
+echo "✓ v1.6.22 收口：弹窗确认保留 / 保留原文件整套撤除"
+
+# dylib 侧指纹：弹窗功能赖以生效的符号必须都在（反向守「别把弹窗也删了」）。
+for sym in "addOperation:" "qHook" "qPrompt" "gQPendingOps" \
+           "OkaQDecide" "OkaMaybeConfirmExtract" "OkaLooksLikeArchivePath"; do
+  grep -aq "$sym" "$BUILD/$NAME.dylib" \
+    || { echo "✗ dylib 缺 ${sym}（v1.6.22 弹窗功能缺失）"; exit 1; }
+done
+# 反向：已撤功能的符号**不得出现**（残留 = 死代码仍被链接）。
+for sym in "OkaKeepHit" "OkaGuardShouldBlock" "OkaForceNoUnlink" \
+           "OkaStompAutoUnlink" "Compressing.Setting.AutoUnlink"; do
+  if grep -aq "$sym" "$BUILD/$NAME.dylib"; then
+    echo "✗ dylib 里还有 ${sym}（v1.6.22 应已撤除，残留 = 死代码仍被链接）"
+    exit 1
+  fi
+done
+echo "✓ v1.6.22 dylib 指纹：弹窗七符号在 / 已撤五符号不在"
 
 # ---------- 4-0b) v1.6.10 桌面动态图标防回流（防呆判据） ----------
 # 正向闸门（check-icon-switch.py / selftest-icon-gate.py）随功能移除

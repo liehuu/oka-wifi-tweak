@@ -49,25 +49,6 @@ INJECTIONS = [
     ("引擎：网格钩挂错类", ENG.K_ENG_CLASS,
      'Class gridCls = LookupClass(@"_TtC7Blinker23FilesGridViewController",',
      'Class gridCls = LookupClass(@"_TtC7Blinker23FilesGridViewControllerX",'),
-    # ---- X12 强制 unlinkOnSuccess=NO ----
-    # start 钩不置开关：这个入口漏置，原文件照删
-    ("引擎：start 钩不置 unlink 开关", ENG.K_ENG_UNLINK,
-     "        if (gEnableKeepArchive) OkaForceNoUnlink(self);\n    }\n    orig_mzStart(self, _cmd);",
-     "    }\n    orig_mzStart(self, _cmd);"),
-    # ivar 偏移硬编码：换编译选项后静默写到别处
-    ("引擎：ivar 偏移硬编码", ENG.K_ENG_UNLINK,
-     "uint8_t *raw = (uint8_t *)(__bridge void *)op + ivar_getOffset(iv);",
-     "uint8_t *raw = (uint8_t *)(__bridge void *)op + 0x3000;"),
-    # id→void* 漏 __bridge：v1.6.18 首轮 CI 三 job 全红的真实形态
-    # （ARC compile error，本机无 clang 编不出来，静态闸门唯一防线）
-    ("引擎：id 转 void* 漏 __bridge", ENG.K_ENG_UNLINK,
-     "uint8_t *raw = (uint8_t *)(__bridge void *)op + ivar_getOffset(iv);",
-     "uint8_t *raw = (uint8_t *)(void *)op + ivar_getOffset(iv);"),
-    # ivar 名写错：置的不是删原文件那个开关
-    ("引擎：ivar 名写错", ENG.K_ENG_UNLINK,
-     'class_getInstanceVariable(object_getClass(op), "unlinkOnSuccess")',
-     'class_getInstanceVariable(object_getClass(op), "unlinkOnSucccess")'),
-    # ---- X13 网格点选 ----
     # 去掉扩展名判定：点图片/视频也弹解压窗（插件 bug 形态）
     ("引擎：网格点选不判扩展名", ENG.K_ENG_GRID,
      "    if (!name.length || !OkaLooksLikeArchivePath(name)) {",
@@ -82,27 +63,6 @@ INJECTIONS = [
     ("引擎：扩展名集合缺 ipa", ENG.K_ENG_ARCH,
      '@"zip", @"ipa", @"rar", @"7z", @"tar", @"gz",',
      '@"zip", @"rar", @"7z", @"tar", @"gz",'),
-    # ---- X15 守删启发式 ----
-    # unlink 通道不挂启发式：Swift 内部改走 libc 删原文件时漏拦
-    ("守删：unlink 通道不挂启发式", ENG.K_GUARD,
-     "            if (OkaGuardShouldBlock(p)) {\n"
-     "                dispatch_sync(OkaSyncQueue(), ^{ gGuardHitCount++; });\n"
-     "                return 0;\n"
-     "            }\n"
-     "        }\n"
-     "    }\n"
-     "    return orig_unlink(path);",
-     "        }\n    }\n    return orig_unlink(path);"),
-    # v1.6.20：守删窗口退回复用 gExtConfirmedAt（与「同批宽限」混用）
-    ("守删：窗口退回共用确认时刻（跨点击误吞）", ENG.K_GUARD,
-     "    if (now > gOkaDeletionGuardUntil) return NO;   // 不在「刚确认过解压」窗口内",
-     "    if (now - gExtConfirmedAt > kOkaGuardWindow) return NO;"),
-    # ---- X16 bypass ----
-    # 显式删除不记 bypass：用户自己删压缩包被启发式误拦
-    ("守删：显式删除不记 bypass", ENG.K_BYPASS,
-     "    OkaKeepRemove(gOkaMoreFilePath);\n"
-     "    OkaNoteUserDelete();   // v1.6.18：记 bypass，别让守删启发式误伤用户自己删的包",
-     "    OkaKeepRemove(gOkaMoreFilePath);"),
     # ---- X17 /oka-xfer 自证 ----
     # ver 字段去掉：装没装新版只能靠猜（v1.6.18 之前的形态）
     ("自证：/oka-xfer 缺 ver 字段", ENG.K_VERX,

@@ -109,10 +109,6 @@ INJECTIONS = [
     ("确认分支不批量入队", SYS.K_SYS_OK,
      "            orig_qAddOperation(pair[0], @selector(addOperation:), op);",
      "            (void)op;"),
-    # 不记 keep 路径：解压后原文件照删
-    ("确认分支不记 keep 路径", SYS.K_SYS_OK,
-     "            if (p.length) { OkaKeepAdd(p); gOkaMoreFilePath = p; }",
-     "            if (p.length) { gOkaMoreFilePath = p; }"),
     # 不设确认时刻：宽限失效，同批每个 op 都弹窗
     ("确认分支不设宽限时刻", SYS.K_SYS_OK,
      "        gExtConfirmedAt = now;\n        gExtOKCount++;",
@@ -170,26 +166,6 @@ INJECTIONS = [
      "    if (NO) {\n"
      "        dispatch_sync(OkaSyncQueue(), ^{ gQGrace++; });"),
 
-    # ---- S9 unlink 无条件写 ----
-    # v1.6.18 自证失真形态复发：条件写
-    ("unlink 回到 if(old) 条件写", SYS.K_SYS_UNLINK,
-     "    uint8_t old = *raw;\n"
-     "    *raw = 0;   // 无条件写 NO：原值本来是 NO 时也要算「已置成功」",
-     "    uint8_t old = *raw;\n"
-     "    if (old) *raw = 0;   // 条件写"),
-    ("unlink 回到 if(*raw) 条件写", SYS.K_SYS_UNLINK,
-     "    *raw = 0;   // 无条件写 NO：原值本来是 NO 时也要算「已置成功」",
-     "    if (*raw) { *raw = 0; }   // 条件写"),
-    ("unlink 去掉 seen 计数", SYS.K_SYS_UNLINK,
-     "        gEngUnlinkSeenCount++;\n"
-     "        if (old) gEngUnlinkOffCount++;",
-     "        if (old) gEngUnlinkOffCount++;"),
-    ("unlink 漏 __bridge（ARC 事故）", SYS.K_SYS_UNLINK,
-     "uint8_t *raw = (uint8_t *)(__bridge void *)op + ivar_getOffset(iv);",
-     "uint8_t *raw = (uint8_t *)(void *)op + ivar_getOffset(iv);"),
-    ("unlink 偏移硬编码", SYS.K_SYS_UNLINK,
-     "uint8_t *raw = (uint8_t *)(__bridge void *)op + ivar_getOffset(iv);",
-     "uint8_t *raw = (uint8_t *)(__bridge void *)op + 0x3000;"),
 
     # ---- S10 start 旁路自证 ----
     ("my_mzStart 去掉 startUnconfirmed 自证", SYS.K_SYS_STARTSELF,
@@ -232,7 +208,8 @@ BENIGN = [
 ALL_KEYS = [
     SYS.K_SYS_TAG, SYS.K_SYS_REG, SYS.K_SYS_FILTER, SYS.K_SYS_PROMPTVC,
     SYS.K_SYS_OK, SYS.K_SYS_CANCEL, SYS.K_SYS_BATCH, SYS.K_SYS_GRACE,
-    SYS.K_SYS_UNLINK, SYS.K_SYS_STARTSELF, SYS.K_SYS_XFER, SYS.K_SYS_ARC,
+    # v1.6.22：K_SYS_UNLINK 随「保留原文件」功能撤除，判据已删。
+    SYS.K_SYS_STARTSELF, SYS.K_SYS_XFER, SYS.K_SYS_ARC,
 ]
 
 

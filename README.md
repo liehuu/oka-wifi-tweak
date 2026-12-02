@@ -432,7 +432,13 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 
 **局限（如实）**：`Ambient` 类别本身按系统规定会被静音键静音（这是「安静」的代价，也是防止打扰的必要条件）；若宿主确实需要在静音键打开时也出声（例如音乐播放器主动播放），把 `AllowHostAudio` 设 `YES` 放行（默认 NO）。`UIBackgroundModes: audio` 是 App 自己的声明，本插件不动它——只是保证会话类别是混音型的。`BlockAudio` 设 `false` 可整体关掉本功能（回到「跟着宿主抢会话」的原版行为）。
 
-### 功能 8 —— 点压缩包先问「是否解压」，解压后保留原件（v1.6.16，v1.6.17 补点文件总入口，v1.6.18 引擎层收口，v1.6.19 改挂系统层）
+### 功能 8 —— 点压缩包先问「是否解压」（v1.6.16 引入；**v1.6.22 撤除「保留原文件」整套逻辑**）
+
+> **v1.6.22 重要更正**：用户实测澄清 —— **原版本来就不删原文件**。v1.6.16 起的 keep-set / 守删启发式 / `unlinkOnSuccess` 压制 / 六个删除通道拦截，全是在解决一个不存在的问题，还给 App 带来误伤风险（拦删除可能影响其它流程）。**整套已撤除（约 290 行）**，只保留「弹窗确认」这一件事。
+>
+> **仍未解决**：点 ipa 时文件会被改名成 zip。用户实测确认：**弹窗出现时 ipa 已经变成 zip 了** —— 改名发生在弹窗之前，而触发它的入口在本插件挂不到的那段代码里（`engGrid` 恒 0 已证 Blinker 类钩不触发）。下一版处理。
+>
+> 已删自证字段：`keepHits` / `keepLive` / `keepOff` / `engUnlinkOff` / `engUnlinkSeen` / `guardHits` / `delCalls` / `delHits` / `autoUnlinkStomped` / `autoUnlinkWasOn`。保留：`extPrompt` / `extOK` / `extCancel` / `extNoPath` / `qHook` / `qSeen` / `qExtract` / `qPrompt` / `qOK` / `qCancel` / `qNoVC` / `qGrace` / `qBatchDrop` / `clsFBC` / `clsGrid` / `clsExt` / `startUnconfirmed` / `engStart` / `engMain` / `engGrid` / `ver`。
 
 用户反馈（原话）：「还有像压缩文件，ipa文件等，我点击时，他就会自动解压，我不需要，因为一般它解压了就把我原文件删了。给我个是否解压的提示即可，而且解压了也不要删除我的原文件」。
 

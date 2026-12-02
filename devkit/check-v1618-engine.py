@@ -126,31 +126,6 @@ def run(code):
                 "挂 %s 的类变量 `%s` 的 LookupClass 首参 %s != %s：挂错类 = 完全不生效。"
                 % (imp, var, got, want))
 
-    # ---- X12 强制 unlinkOnSuccess=NO ----
-    fu = _fn_body(code, "static BOOL OkaForceNoUnlink(")
-    if fu is None:
-        bad(K_ENG_UNLINK, "找不到 OkaForceNoUnlink 函数体：删原文件的根因开关没人置。")
-    else:
-        if '"unlinkOnSuccess"' not in fu:
-            bad(K_ENG_UNLINK, "OkaForceNoUnlink 没读 ivar \"unlinkOnSuccess\"：置的不是删原文件那个开关。")
-        if "ivar_getOffset" not in fu:
-            bad(K_ENG_UNLINK, "OkaForceNoUnlink 没用 ivar_getOffset 取偏移：硬编码偏移会在换编译选项后静默失效。")
-        if not re.search(r"\*\s*raw\s*=\s*0", fu):
-            bad(K_ENG_UNLINK, "OkaForceNoUnlink 没有写 0 到 ivar：开关没被置成 NO。")
-        # v1.6.18 首轮 CI 三 job 全红就红在这一行：ARC 下 id→void * 必须
-        # __bridge，本机没有 clang 编不出来，静态闸门是唯一本地防线。
-        if not re.search(r"\(\s*__bridge\s+void\s*\*\s*\)\s*op\b", fu):
-            bad(K_ENG_UNLINK,
-                "OkaForceNoUnlink 的 id→void * 转成裸 cast：ARC 下 compile error"
-                "（v1.6.18 首轮 CI 实测：cast of Objective-C pointer type 'id' to"
-                " C pointer type 'void *' requires a bridged cast），必须 (__bridge void *)。")
-    for fn in ("my_mzStart", "my_mzMain"):
-        b = _fn_body(code, "static void %s(" % fn)
-        if b is None:
-            bad(K_ENG_UNLINK, "找不到 %s 函数体：引擎钩子没落地。" % fn)
-        elif "OkaForceNoUnlink(" not in b:
-            bad(K_ENG_UNLINK, "%s 没有调 OkaForceNoUnlink：这个入口漏置开关，原文件照删。" % fn)
-
     # ---- X13 网格点选：只对压缩包弹窗 ----
     gs = _fn_body(code, "static void my_gridSelect(")
     if gs is None:
@@ -174,48 +149,9 @@ def run(code):
             if ('@"%s"' % e) not in ab:
                 bad(K_ENG_ARCH, "扩展名集合缺 %s：这类文件的守删/弹窗判定失效。" % e)
 
-    # ---- X15 守删启发式 + 四通道都调 ----
-    gb = _fn_body(code, "static BOOL OkaGuardShouldBlock(")
-    if gb is None:
-        bad(K_GUARD, "找不到 OkaGuardShouldBlock 函数体：没有守删兜底。")
-    else:
-        if "OkaLooksLikeArchivePath(" not in gb:
-            bad(K_GUARD, "OkaGuardShouldBlock 没有扩展名判定：会拦非压缩包删除。")
-        # ★ v1.6.20 口径修正：守删窗口必须用一个**独立**的时刻
-        #   （gOkaDeletionGuardUntil），不能再复用 gExtConfirmedAt。
-        #   理由（真机实测出来的）：gExtConfirmedAt 同时承担「同批宽限」，
-        #   而宽限一旦在解压启动时被续期，`now - gExtConfirmedAt < grace`
-        #   就恒真 → 用户下一次点别的压缩包被当成同批直接放行，永远不弹窗
-        #   （「ipa 能弹、zip 不弹」的直接原因）。两把时间戳必须分开。
-        if "gOkaDeletionGuardUntil" not in gb:
-            bad(K_GUARD,
-                "OkaGuardShouldBlock 没读独立的守删窗口 gOkaDeletionGuardUntil："
-                "复用 gExtConfirmedAt 会与「同批宽限」互相打架 —— 续期一次就把"
-                "下一次点击吞掉（ipa 能弹、zip 不弹），且大包解压跨过窗口后漏拦。")
-    for fn in ("my_nsfm_removePath", "my_nsfm_removeURL",
-               "my_unlink", "my_unlinkat"):
-        b = _fn_body(code, "static BOOL %s(" % fn) or _fn_body(code, "static int %s(" % fn)
-        if b is None:
-            bad(K_GUARD, "找不到 %s 函数体：删除通道拦截没落地。" % fn)
-        elif "OkaGuardShouldBlock(" not in b:
-            bad(K_GUARD, "%s 没有守删启发式：keep-set 空的路（网格点选）原文件照删。" % fn)
-
-    # ---- X16 bypass ----
-    nb = _fn_body(code, "static void OkaNoteUserDelete(")
-    if nb is None:
-        bad(K_BYPASS, "找不到 OkaNoteUserDelete 函数体：显式删除不会记 bypass。")
-    else:
-        if "gOkaUserDeleteBypass" not in nb or "gOkaBypassAt" not in nb:
-            bad(K_BYPASS, "OkaNoteUserDelete 没写 bypass 路径与时刻：启发式会把用户自己删的包误拦。")
-    for fn in ("my_handleDelete", "my_fileDelete"):
-        b = _fn_body(code, "static void %s(" % fn)
-        if b is None:
-            bad(K_BYPASS, "找不到 %s 函数体。" % fn)
-        elif "OkaNoteUserDelete(" not in b:
-            bad(K_BYPASS, "%s 没有记 bypass：用户显式删压缩包会被守删启发式误拦。" % fn)
-
     # ---- X17 /oka-xfer 自证字段 ----
-    for key in ("ver", "engStart", "engMain", "engUnlinkOff", "engGrid", "guardHits"):
+    # v1.6.22：engUnlinkOff / guardHits 随「保留原文件」功能撤除，字段不再导出。
+    for key in ("ver", "engStart", "engMain", "engGrid"):
         if ('forKey:@"%s"' % key) not in code:
             bad(K_VERX, "/oka-xfer 缺 %s 字段：装没装上新版、引擎钩活不活，全靠猜。" % key)
     ver = re.search(r'\[d setObject:(\w+) forKey:@"ver"\]', code)
@@ -235,9 +171,9 @@ def main():
     for n in notes:
         sys.stderr.write("  ✗ %s\n" % n)
     if fails:
-        sys.stderr.write("✗ v1.6.18 引擎收口闸门未通过（%d 项）\n" % len(fails))
+        sys.stderr.write("✗ v1.6.22 引擎/弹窗闸门未通过（%d 项）\n" % len(fails))
         return 1
-    sys.stdout.write("✓ v1.6.18 引擎层收口：BNArchive start/main 强制 unlinkOnSuccess=NO / 网格点选按扩展名弹窗 / 守删启发式 + bypass / /oka-xfer ver 自证\n")
+    sys.stdout.write("✓ v1.6.22 引擎/弹窗：BNArchive 三钩注册 / 网格点选按扩展名弹窗 / 扩展名集合 / ver 自证（保留原文件判据已撤）\n")
     return 0
 
 

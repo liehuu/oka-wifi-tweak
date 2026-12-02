@@ -93,26 +93,9 @@ INJECTIONS = [
     ("解压：取消行写成默认样式", "arc", ARC.K_EXT_PROMPT,
      "                                           style:UIAlertActionStyleCancel",
      "                                           style:UIAlertActionStyleDefault"),
-    # keep 加错路径：原文件没进 keep-set，照样被删
-    ("解压：keep 加的不是原文件路径", "arc", ARC.K_EXT_KEEP,
-     "        OkaKeepAdd(path);",
-     "        OkaKeepAdd(@\"\");"),
-    # libc 兜底符号名写错：unlink 通道静默失效
-    ("解压：unlink 符号名写错", "arc", ARC.K_EXT_DELETE,
-     'void *su = dlsym(RTLD_DEFAULT, "unlink");',
-     'void *su = dlsym(RTLD_DEFAULT, "unlinkx");'),
-    # 显式删除不撤保护：用户亲手删原文件也要等 TTL
-    ("解压：显式删除不撤 keep 保护", "arc", ARC.K_EXT_MANUAL,
-     "static void my_handleDelete(id self, SEL _cmd, id sender) {\n"
-     "    OkaKeepRemove(gOkaMoreFilePath);\n",
-     "static void my_handleDelete(id self, SEL _cmd, id sender) {\n"),
     # 偏好不读：ArchivePrompt 开关是装饰
     ("解压：LoadPrefs 不读 ArchivePrompt", "arc", ARC.K_EXT_PREFS,
      '    if (d[@"ArchivePrompt"])  gEnableArchivePrompt = [d[@"ArchivePrompt"] boolValue];\n',
-     ''),
-    # 命中不续期：异步删除晚于 TTL 就漏拦
-    ("解压：keep 命中后续期丢失", "arc", ARC.K_EXT_RENEW,
-     "                gOkaKeep[k] = @(now + kOkaKeepTTL);\n",
      ''),
     # ---- v1.6.17 点文件入口（真机实测缺口） ----
     # 漏注册点压缩包总入口：用户点 ipa/zip 照旧直解压直删（v1.6.16 实测形态）

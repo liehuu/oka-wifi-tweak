@@ -113,7 +113,7 @@ XFER_MAP = {
     "clsFBC": "gQClsFBC",
     "clsGrid": "gQClsGrid",
     "clsExt": "gQClsExt",
-    "engUnlinkSeen": "gEngUnlinkSeenCount",
+    # v1.6.22：engUnlinkSeen 随「保留原文件」撤除。
     "startUnconfirmed": "gQStartUnconfirmed",
 }
 
@@ -222,8 +222,7 @@ def run(code):
                     r"orig_qAddOperation\(pair\[0\],\s*@selector\(addOperation:\),\s*op\)", then):
                 bad(K_SYS_OK, "确认分支没有把 pending operation 批量入队："
                               "点了「解压」却什么都不解压（假弹窗）。")
-            if "OkaKeepAdd(p)" not in then:
-                bad(K_SYS_OK, "确认分支没有 OkaKeepAdd(p) 记原文件路径：解压后原文件照删。")
+            # v1.6.22：「保留原文件」功能已撤，不再要求记 keep-set。
             if not re.search(r"gExtConfirmedAt\s*=\s*now\s*;", then):
                 bad(K_SYS_OK, "确认分支没设 gExtConfirmedAt：宽限失效，同批每个 op 都弹窗。")
             if "gQOK++" not in then:
@@ -298,31 +297,6 @@ def run(code):
             if not re.search(r"orig_qAddOperation\(self,\s*_cmd,\s*op\);", gr):
                 bad(K_SYS_GRACE, "宽限分支没有 orig 放行：确认后同批其余 "
                                  "operation 被静默吞掉，解压只做一半。")
-
-    # ---- S9 无条件写 unlinkOnSuccess=NO ----
-    fu = _fn_body(code, "static BOOL OkaForceNoUnlink(")
-    if fu is None:
-        bad(K_SYS_UNLINK, "找不到 OkaForceNoUnlink 函数体：删原文件的根因开关没人置。")
-    else:
-        if '"unlinkOnSuccess"' not in fu:
-            bad(K_SYS_UNLINK, "OkaForceNoUnlink 没读 ivar \"unlinkOnSuccess\"。")
-        if not re.search(r"(?m)^\s*\*raw\s*=\s*0\s*;", fu):
-            bad(K_SYS_UNLINK, "*raw = 0 不是无条件独立语句（被 if 包住了）："
-                              "回到 v1.6.18 的条件写，unlinkOnSuccess 默认 NO 时"
-                              "engUnlinkOff 恒 0，自证失真。")
-        if re.search(r"if\s*\(\s*\*raw\s*\)", fu):
-            bad(K_SYS_UNLINK, "出现 if (*raw) 条件写：v1.6.18 的 engUnlinkOff=0 "
-                              "自证失真形态复发。")
-        if "gEngUnlinkSeenCount++" not in fu:
-            bad(K_SYS_UNLINK, "缺 gEngUnlinkSeenCount++：分不清「找不到 ivar」"
-                              "与「找到但原值本来是 0」。")
-        if "if (old) gEngUnlinkOffCount++" not in fu:
-            bad(K_SYS_UNLINK, "缺「原本是 YES、被改掉」的独立计数。")
-        if "ivar_getOffset" not in fu:
-            bad(K_SYS_UNLINK, "没用 ivar_getOffset 取偏移：硬编码会在换编译选项后静默写错。")
-        if not re.search(r"\(\s*__bridge\s+void\s*\*\s*\)\s*op\b", fu):
-            bad(K_SYS_UNLINK, "id→void * 是裸 cast：ARC 下 compile error"
-                              "（v1.6.18 首轮 CI 三 job 实测），必须 (__bridge void *)。")
 
     # ---- S10 start 自证「直接 start 绕过队列」 ----
     st = _fn_body(code, "static void my_mzStart(")
