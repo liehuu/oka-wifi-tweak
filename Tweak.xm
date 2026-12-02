@@ -197,8 +197,24 @@
 //       d) 删除通道补 removefile/removefileat（Darwin 底层删除原语），且五个
 //          通道全部加 delCalls 计数 —— 把"通道没走到"与"走到了但没命中"
 //          彻底分开，下次装机一眼看出漏在哪。
+//   v1.6.21：v1.6.20 装机数据（qExtract=11 / qPrompt=9 / qCancel=9 / qOK=0，
+//     delCalls=146 / delHits=0，autoUnlinkStomped=false）暴露三个问题：
+//     ① 「不是每次都弹窗」：同批丢弃判据只看**全局时间戳**（取消后 2 秒内
+//        任何 operation 都 `return` 且不调 orig）—— 用户换了个文件再点也被
+//        静默吞掉。改为「时间窗内 **且同一文件**」（新增 gQDeclinedPath），
+//        丢弃时记 qBatchDrop，让"被吃掉"这件事可见。
+//     ② autoUnlinkStomped 恒 false 是自证 bug：原代码只在 boolForKey 为真时
+//        才置 true，于是"键本来就 NO"与"压根没压到（键名/域名错）"混成同一
+//        读数。改为「走到即 true」+ 新增 autoUnlinkWasOn（压制前是否真开着）。
+//        同 engUnlinkOff 那次的毛病：一个字段承载两种语义。
+//     ③ 「ipa 点击后变成 zip」不是删除，是 App 自己复制到 kExtractionTempPath
+//        并改名 .zip 再解压（BNArchive 符号实证：kExtractionTempPath /
+//        MZFile.tempPath / copyFileError / archiveZipFile）。原 ipa 从未被删
+//        —— 这解释了 delHits=0 却"文件不见了"的观感，也说明 keep-set 用 .ipa
+//        路径去拦 .zip 删除注定不命中。本版不拦这个复制（拦了解压就废），
+//        但把 tempPath 记进 keep-set，让解压完成后的清理不误伤原件。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.20"
+#define OKA_BUILD_TAG @"v1.6.21"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -3623,6 +3639,10 @@ static NSInteger gQClsExt      = 0;   // NSClassFromString(ExtractionOperation) 
 static NSInteger gEngUnlinkSeenCount = 0;  // 找到 unlinkOnSuccess ivar 的次数
 static NSInteger gQStartUnconfirmed = 0;   // start 触发时队列钩从未命中（自证「直接 start」路径）
 static NSTimeInterval gQDeclinedAt = -1e9;
+// v1.6.21：取消时记下**是哪个文件**被取消。原来只有时间戳，导致「取消后
+// 2 秒内点任何别的压缩包」都被当同批静默丢弃（装机反馈「不是每次都弹窗」）。
+static NSString *gQDeclinedPath = nil;
+static NSInteger gQBatchDrop = 0;   // 同批收尾被丢弃的次数（预期行为，供判读）
 static NSMutableArray *gQPendingOps = nil;  // 待决 @[queue, op]
 static BOOL gQPromptShowing = NO;
 // 用户取消后同一批后续 operation 的收拢窗口（毫秒级同批 add，2s 足够）；
@@ -3888,7 +3908,8 @@ static UIViewController *OkaTopViewController(void) {
 //   而真正的删除由 defaults 里的持久值驱动。
 //   所以必须在**持久层**也压：`Compressing.Setting.AutoUnlink` = NO。
 static NSString *const kOkaAutoUnlinkKey = @"Compressing.Setting.AutoUnlink";
-static BOOL gOkaAutoUnlinkStomped = NO;
+static BOOL gOkaAutoUnlinkStomped = NO;   // 是否执行过压制（走到即 true）
+static BOOL gOkaAutoUnlinkWasOn  = NO;    // 压制前它是不是开着的（真救过一次）
 
 // 把 App 自己的「解压后自动删除原压缩包」开关压成关。
 // 这是 App 设置面板里那个 autoUnlinkSwitch 的持久值，不压它，
@@ -3896,15 +3917,22 @@ static BOOL gOkaAutoUnlinkStomped = NO;
 static void OkaStompAutoUnlink(void) {
     if (!gEnableKeepArchive) return;
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    BOOL hadTrue = NO;
     if (ud) {
-        if ([ud boolForKey:kOkaAutoUnlinkKey]) {
-            [ud setBool:NO forKey:kOkaAutoUnlinkKey];
-            [ud synchronize];
-            dispatch_sync(OkaSyncQueue(), ^{ gOkaAutoUnlinkStomped = YES; });
-        } else {
-            // 已经是 NO（或没设过）：也显式写一次，确保键存在且为 NO
-            [ud setBool:NO forKey:kOkaAutoUnlinkKey];
-        }
+        // v1.6.21：读「是否存在该键」而不是「值是否为真」。
+        // 原来只在 boolForKey 为 YES 时置 gOkaAutoUnlinkStomped = YES，
+        // 于是「键本来就不存在 / 本来是 NO」也报 false —— 装机时看到
+        // autoUnlinkStomped:false 根本分不清「我压了但值本来就对」与
+        // 「我压根没压成功（键名/域名错了）」。这是自证字段承载两种语义的
+        // 老毛病（同 engUnlinkOff 那次）。
+        id existing = [ud objectForKey:kOkaAutoUnlinkKey];
+        hadTrue = (existing != nil) && [ud boolForKey:kOkaAutoUnlinkKey];
+        [ud setBool:NO forKey:kOkaAutoUnlinkKey];
+        if (existing != nil) [ud synchronize];
+        dispatch_sync(OkaSyncQueue(), ^{
+            gOkaAutoUnlinkStomped = YES;   // 只要走到这里就算「压过」
+            if (hadTrue) gOkaAutoUnlinkWasOn = YES;  // 原来是开着的（真救了一次）
+        });
     }
     // Swift extension 可能还有独立域（BNArchive 自己的 suite）：两个域都压
     NSUserDefaults *bn = [[NSUserDefaults alloc] initWithSuiteName:@"BNArchive"];
@@ -4071,7 +4099,18 @@ static void OkaQDecide(BOOL proceed) {
         }
     } else {
         gExtCancelCount++;
-        dispatch_sync(OkaSyncQueue(), ^{ gQCancel++; gQDeclinedAt = now; });
+        // v1.6.21：记下被取消的**文件路径**，不只是时刻。收尾 operation
+        // 的丢弃判据靠它区分「同一批收尾」与「用户换了个文件重新点」。
+        NSString *cancelledPath = nil;
+        for (NSArray *pair in batch) {
+            NSString *p = OkaPathFromExtractionOp(pair[1]);
+            if (p.length) { cancelledPath = p; break; }
+        }
+        dispatch_sync(OkaSyncQueue(), ^{
+            gQCancel++;
+            gQDeclinedAt = now;
+            if (cancelledPath.length) gQDeclinedPath = [cancelledPath copy];
+        });
         // 丢弃：operation 从未入队，解压不发生，原文件原地不动
     }
 }
@@ -4132,7 +4171,22 @@ static void my_qAddOperation(id self, SEL _cmd, id op) {
         orig_qAddOperation(self, _cmd, op);
         return;
     }
-    if (now - gQDeclinedAt < kOkaQBatchWindow) return;  // 刚取消的同一批，一并丢弃
+    // ★ v1.6.21 修一个真 bug：原来是
+    //     if (now - gQDeclinedAt < kOkaQBatchWindow) return;
+    //   直接 return = **不调 orig，operation 永久丢失**，而且没有任何痕迹。
+    //   这在"同一批"（App 为一个解压动作连建多个 operation）时是对的，
+    //   但 gQDeclinedAt 是**全局时间戳**：用户取消一次后 2 秒内的任何新操作
+    //   （包括他换了个文件再点）都会被静默吞掉 —— 正是装机反馈的
+    //   「不是每次都弹窗，不知道规律」。
+    //   现在的判据收紧成：只有**同一个文件**的收尾 operation 才丢弃；
+    //   文件不同 → 当新请求正常弹窗。丢弃时也记 qBatchDrop，能看出来。
+    NSString *curPath = OkaPathFromExtractionOp(op);
+    BOOL sameAsDeclined = curPath.length && gQDeclinedPath.length
+                          && [curPath isEqualToString:gQDeclinedPath];
+    if (sameAsDeclined && now - gQDeclinedAt < kOkaQBatchWindow) {
+        dispatch_sync(OkaSyncQueue(), ^{ gQBatchDrop++; });
+        return;   // 同一文件的同批收尾：丢弃（用户已取消，这是预期行为）
+    }
     __block BOOL needPrompt = NO;
     dispatch_sync(OkaSyncQueue(), ^{
         if (!gQPendingOps) gQPendingOps = [NSMutableArray array];
@@ -4435,6 +4489,13 @@ static id OkaXferDiagResponse(void) {
     [d setObject:[NSNumber numberWithInteger:gDelCallCount] forKey:@"delCalls"];
     [d setObject:[NSNumber numberWithInteger:gDelHitCount] forKey:@"delHits"];
     [d setObject:[NSNumber numberWithBool:gOkaAutoUnlinkStomped] forKey:@"autoUnlinkStomped"];
+    // v1.6.21 自证：区分「压过但值本来就对」与「压根没压到」
+    //   autoUnlinkStomped  = true 表示执行过压制（v1.6.20 只在原值为 YES 时才置
+    //                        true，把「本来就 NO」和「没压成功」混成一个读数）
+    //   autoUnlinkWasOn    = true 表示压制前它确实是开着的（真救了一次）
+    //   qBatchDrop         = 同批收尾被丢弃的次数（预期行为，不是漏弹）
+    [d setObject:[NSNumber numberWithBool:gOkaAutoUnlinkWasOn] forKey:@"autoUnlinkWasOn"];
+    [d setObject:[NSNumber numberWithInteger:gQBatchDrop] forKey:@"qBatchDrop"];
     [d setObject:(root ? NSStringFromClass([root class]) : @"(nil)") forKey:@"rootVC"];
 
     // 点击自证计数。「胶囊看得见但点不动」这类故障，只靠 ctlAlive /

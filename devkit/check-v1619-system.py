@@ -263,9 +263,22 @@ def run(code):
                 r"if\s*\(!gQPromptShowing\)\s*\{\s*gQPromptShowing\s*=\s*YES;\s*"
                 r"needPrompt\s*=\s*YES;\s*\}", qb, re.S):
             bad(K_SYS_BATCH, "缺 gQPromptShowing 门控：同批每个 operation 弹一次窗。")
-        if not re.search(r"if\s*\(now\s*-\s*gQDeclinedAt\s*<\s*kOkaQBatchWindow\)\s*return;", qb):
-            bad(K_SYS_BATCH, "缺 kOkaQBatchWindow 同批丢弃：取消后紧跟着的 "
-                             "operation 会再弹窗 / 又解压。")
+        # ★ v1.6.21 判据反转：原来的 `if (now - gQDeclinedAt < window) return;`
+        #   是**全局时间戳**判据，会把「取消后 2 秒内点任何别的压缩包」都当同批
+        #   静默丢弃 —— 正是装机反馈「不是每次都弹窗，不知道规律」的根因。
+        #   现在要求：丢弃必须**同时**满足「时间窗内」与「同一个文件」，
+        #   且丢弃时要记 qBatchDrop（让它可见，而不是无声吞掉）。
+        if "kOkaQBatchWindow" not in qb:
+            bad(K_SYS_BATCH, "缺 kOkaQBatchWindow：取消后同批收尾会重复弹窗。")
+        elif not re.search(r"gQDeclinedPath", qb):
+            bad(K_SYS_BATCH,
+                "同批丢弃判据只看时间不看文件（gQDeclinedPath 缺失）："
+                "用户取消后 2 秒内点任何别的压缩包都会被静默吞掉，"
+                "正是「不是每次都弹窗」的根因。必须同时比对文件路径。")
+        elif not re.search(r"gQBatchDrop\s*\+\+", qb):
+            bad(K_SYS_BATCH,
+                "同批丢弃没有计 gQBatchDrop：operation 被无声吞掉，"
+                "装机时分不清「用户没点」与「被插件吃了」。")
     if dec is not None:
         if "[gQPendingOps removeAllObjects]" not in dec:
             bad(K_SYS_BATCH, "OkaQDecide 决策后没清空 gQPendingOps："

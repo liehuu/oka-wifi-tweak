@@ -39,15 +39,18 @@ INJECTIONS = [
     # ---- S1 版本宏 / ver 取宏 ----
     # v1.6.20 起判据只校验「合法 vX.Y.Z 形态」，不再绑定具体版本号。
     # 所以破坏样本要打成**非法形态**（空串 / 缺 v 前缀），而不是"旧版本号"。
+    # ★ 样本锚点用 @TAG@ 占位，main() 里替换成真实版本号 —— 不能再写死
+    #   某个具体版本（v1.6.20 → v1.6.21 升级时，写死的锚点直接失效，
+    #   整套反证静默变成"样本失效"而不是"判据失效"，会掩盖真问题）。
     ("版本宏打成非法形态（缺 v 前缀）", SYS.K_SYS_TAG,
-     '#define OKA_BUILD_TAG @"v1.6.20"',
-     '#define OKA_BUILD_TAG @"1.6.20"'),
+     '#define OKA_BUILD_TAG @"@TAG@"',
+     '#define OKA_BUILD_TAG @"@TAG_NOV@"'),
     ("版本宏打成空串", SYS.K_SYS_TAG,
-     '#define OKA_BUILD_TAG @"v1.6.20"',
+     '#define OKA_BUILD_TAG @"@TAG@"',
      '#define OKA_BUILD_TAG @""'),
     ("ver 字段硬编码版本串", SYS.K_SYS_TAG,
      '    [d setObject:OKA_BUILD_TAG forKey:@"ver"];',
-     '    [d setObject:@"v1.6.20" forKey:@"ver"];'),
+     '    [d setObject:@"@TAG@" forKey:@"ver"];'),
 
     # ---- S2 系统类注册形态 / qHook 自证 ----
     # selector 写错：挂到不存在的方法上，钩永远不触发（v1.6.18 三轮形态）
@@ -125,16 +128,12 @@ INJECTIONS = [
     # ---- S6 取消分支（原始 bug 复发） ----
     # 取消后照样把 operation 入队 = 点取消解压照做、原文件照删
     ("取消分支又调 orig（原始 bug）", SYS.K_SYS_CANCEL,
-     "        gExtCancelCount++;\n"
-     "        dispatch_sync(OkaSyncQueue(), ^{ gQCancel++; gQDeclinedAt = now; });\n"
-     "        // 丢弃：operation 从未入队，解压不发生，原文件原地不动",
-     "        gExtCancelCount++;\n"
-     "        dispatch_sync(OkaSyncQueue(), ^{ gQCancel++; gQDeclinedAt = now; });\n"
-     "        for (NSArray *pair in batch) orig_qAddOperation(pair[0], @selector(addOperation:), pair[1]);\n"
-     "        // 丢弃：operation 从未入队，解压不发生，原文件原地不动"),
+     "            if (cancelledPath.length) gQDeclinedPath = [cancelledPath copy];",
+     "            for (NSArray *pair in batch) orig_qAddOperation(pair[0], @selector(addOperation:), pair[1]);\n"
+     "            if (cancelledPath.length) gQDeclinedPath = [cancelledPath copy];"),
     ("取消不记 declinedAt", SYS.K_SYS_CANCEL,
-     "        dispatch_sync(OkaSyncQueue(), ^{ gQCancel++; gQDeclinedAt = now; });",
-     "        dispatch_sync(OkaSyncQueue(), ^{ gQCancel++; });"),
+     "            gQDeclinedAt = now;",
+     "            /* 不记时刻 */"),
 
     # ---- S7 批处理 ----
     ("去掉 gQPromptShowing 门控", SYS.K_SYS_BATCH,
@@ -146,9 +145,16 @@ INJECTIONS = [
     ("决策后不复位 promptShowing", SYS.K_SYS_BATCH,
      "        gQPromptShowing = NO;\n    });",
      "    });"),
-    ("同批收拢窗口写死 NO", SYS.K_SYS_BATCH,
-     "    if (now - gQDeclinedAt < kOkaQBatchWindow) return;  // 刚取消的同一批，一并丢弃",
-     "    if (NO) return;  // 刚取消的同一批，一并丢弃"),
+    # v1.6.21：判据已改为「时间窗内 **且同一文件**」。破坏样本要打掉
+    # 文件判定 —— 那正是「不是每次都弹窗」的原始形态。
+    # 退回只看时间：删掉文件比对（gQDeclinedPath 从判据里消失）→ 跨文件误吞
+    ("同批丢弃退回只看时间（跨文件误吞）", SYS.K_SYS_BATCH,
+     "    BOOL sameAsDeclined = curPath.length && gQDeclinedPath.length\n"
+     "                          && [curPath isEqualToString:gQDeclinedPath];",
+     "    BOOL sameAsDeclined = YES;"),
+    ("同批丢弃不记 qBatchDrop（无声吞掉）", SYS.K_SYS_BATCH,
+     "        dispatch_sync(OkaSyncQueue(), ^{ gQBatchDrop++; });",
+     "        /* 不记 */"),
 
     # ---- S8 确认宽限 ----
     # 宽限内吞掉后续 operation：解压只做一半
@@ -235,6 +241,18 @@ def main():
         os.path.dirname(HERE), "Tweak.xm")
     raw = open(src_path, encoding="utf-8").read()
     before = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    # 把样本里的 @TAG@ 占位替换成源码里的真实版本号（含 @TAG_NOV@ 去 v 版本）。
+    # 这样升级版本时反证套件不需要跟着改，也不会静默退化成"锚点失效"。
+    import re as _re
+    _m = _re.search(r'#define\s+OKA_BUILD_TAG\s+@"([^"]+)"', raw)
+    _tag = _m.group(1) if _m else "v0.0.0"
+    _tag_nov = _tag[1:] if _tag.startswith("v") else _tag
+    INJECTIONS[:] = [
+        (n, k, o.replace("@TAG_NOV@", _tag_nov).replace("@TAG@", _tag),
+         w.replace("@TAG_NOV@", _tag_nov).replace("@TAG@", _tag))
+        for (n, k, o, w) in INJECTIONS
+    ]
 
     ok = True
 
