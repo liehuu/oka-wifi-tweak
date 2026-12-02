@@ -340,6 +340,45 @@ def run(code):
             "link 失败没有 gZipRenameFallback 计数：装机时分不清"
             "「没触发」与「触发了但 link 失败退回原名操作」。")
 
+    # ---- S9c v1.6.25 link 出来的 .zip 必须被清理 ----
+    # 装机实测 v1.6.24：点 ipa 后 ipa 还在（link 方案生效），但多出一个同名
+    # .zip —— 用户不要这个多余文件。清理必须满足三点：
+    #   ① 时机在 orig_mzMain 之后（main() 返回 = 解压任务干完；在 start 时删
+    #      则解压器可能中途重新打开该路径而失败）
+    #   ② 只删**登记过**的路径（绝不能遍历目录删 zip —— 会误删用户自己的）
+    #   ③ 有计数（装机时分不清「没触发」与「触发了但删失败」）
+    if not re.search(r"OkaCleanupZipLinks\(\);", code):
+        bad(K_SYS_BATCH,
+            "v1.6.25 没有 OkaCleanupZipLinks() 调用：link 出来的 .zip 会一直"
+            "留在目录里，用户看到一个多余的同名 zip 文件。")
+    # ① 时机：orig_mzMain(self, _cmd); 之后必须紧跟清理调用
+    mz = re.search(r"orig_mzMain\(self,\s*_cmd,\s*op\);(\s*OkaCleanupZipLinks\(\);)?",
+                   code)
+    if mz and not mz.group(1):
+        bad(K_SYS_BATCH,
+            "OkaCleanupZipLinks 没紧跟 orig_mzMain 之后：在 start 时就删会让"
+            "解压器中途重新打开 .zip 路径而失败。清理必须等 main() 返回。")
+    # ② 只删登记路径：必须通过 gOkaZipLinkPaths 取，不得直接扫目录
+    # ★ 必须查**取 paths 的那一行**来自 gOkaZipLinkPaths，而不是查全局有没
+    #   有这个名字：只改 copy 那一行、数组声明还留着时，全局检查照样通过。
+    if not re.search(r"paths\s*=\s*\[\(gOkaZipLinkPaths\s*\?:\s*@\[\]\)\s*copy\]", code):
+        bad(K_SYS_BATCH,
+            "清理的 paths 不是从 gOkaZipLinkPaths 登记表取的：若改成遍历目录删 .zip，"
+            "会误删用户自己的压缩包 — 那是不可逆的数据事故。")
+    # 清理函数里不得出现 contentsOfDirectory（那就是在扫目录）
+    if re.search(r"static void OkaCleanupZipLinks[\s\S]{0,600}?contentsOfDirectory", code):
+        bad(K_SYS_BATCH,
+            "OkaCleanupZipLinks 里出现 contentsOfDirectory：它在扫目录而不是"
+            "查登记表，会误删用户自己的压缩包。")
+    if "containsObject:dst" not in code:
+        bad(K_SYS_BATCH,
+            "link 成功后没把 dst 登记进 gOkaZipLinkPaths：清理表为空 = "
+            "zipCleanup 恒 0，.zip 永远清不掉。")
+    if "gZipCleanupCount++" not in code:
+        bad(K_SYS_BATCH,
+            "清理没有 gZipCleanupCount 计数：装机时分不清「没触发」与"
+            "「触发了但 removeItem 失败」。")
+
     # ---- S10 start 自证「直接 start 绕过队列」 ----
     st = _fn_body(code, "static void my_mzStart(")
     if st is None:

@@ -259,7 +259,7 @@
 //     验证那条路；link 两条路都通。link 失败则退回原 move/copy（gZipRenameFallback）。
 //   自证：zipRenameSeen / zipRenameLinkOK / zipRenameFallback。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.24"
+#define OKA_BUILD_TAG @"v1.6.25"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -364,6 +364,8 @@ static BOOL      gEnableNoZipRename = YES; // plist NoZipRename 总闸
 static NSInteger gZipRenameSeen     = 0;   // 认出「自动改名成 .zip」的次数
 static NSInteger gZipRenameLinkOK   = 0;   // 已用 link 保住原名的次数
 static NSInteger gZipRenameFallback = 0;   // link 失败、退回原 move/copy 的次数
+static NSMutableArray *gOkaZipLinkPaths = nil;  // v1.6.25 待清理的 .zip 路径
+static NSInteger gZipCleanupCount = 0;          // v1.6.25 已清掉的 .zip 名字数
 
 // App 内保存设置用 NSUserDefaults（沙箱内，一定可写）。
 //   kPrefsPath 在 /var/mobile/Library/Preferences/，位于 App 沙箱之外，
@@ -3850,12 +3852,35 @@ static void OkaZipRenameDivert(NSString *src, NSString *dst, BOOL *out_OK) {
     const char *s = [src fileSystemRepresentation];
     const char *t = [dst fileSystemRepresentation];
     if (s && t && link(s, t) == 0) {
-        dispatch_sync(OkaSyncQueue(), ^{ gZipRenameLinkOK++; });
+        // ★ v1.6.25：登记这个 .zip 路径 —— 它只在解压期间需要存在，
+        //   main() 返回后由 OkaCleanupZipLinks 清掉，别让用户看见多余文件。
+        dispatch_sync(OkaSyncQueue(), ^{
+            gZipRenameLinkOK++;
+            if (!gOkaZipLinkPaths) gOkaZipLinkPaths = [NSMutableArray array];
+            if (![gOkaZipLinkPaths containsObject:dst]) [gOkaZipLinkPaths addObject:dst];
+        });
         if (out_OK) *out_OK = YES;
         return;
     }
     // link 失败：让调用方接着走 orig_（退回原语义）
     dispatch_sync(OkaSyncQueue(), ^{ gZipRenameFallback++; });
+}
+
+// v1.6.25：清掉我们 link 出来的 .zip 名字（只删名字，inode 不受影响）。
+// 幂等：路径表每次清空，重复调用无副作用。
+static void OkaCleanupZipLinks(void) {
+    __block NSArray *paths = nil;
+    dispatch_sync(OkaSyncQueue(), ^{
+        paths = [(gOkaZipLinkPaths ?: @[]) copy];
+        [gOkaZipLinkPaths removeAllObjects];
+    });
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *p in paths) {
+        NSError *e = nil;
+        if ([fm fileExistsAtPath:p] && [fm removeItemAtPath:p error:&e]) {
+            dispatch_sync(OkaSyncQueue(), ^{ gZipCleanupCount++; });
+        }
+    }
 }
 
 static BOOL (*orig_nsfm_movePath)(id, SEL, NSString *, NSString *, NSError **);
@@ -3968,11 +3993,18 @@ static void (*orig_mzMain)(id, SEL);
 // -Werror=implicit-function-declaration 下会直接编译失败。
 static NSString *OkaPathFromExtractionOp(id op);
 static void my_mzMain(id self, SEL _cmd) {
-    // v1.6.22：只保留计数（装机判读"引擎钩是否活着"用）。
-    // 原文件保住的整套逻辑（OkaForceNoUnlink / OkaStompAutoUnlink / keep-set
-    // 补登）已按用户要求撤除 —— 原版本来就不删原文件，那套是无用功。
+    // v1.6.22：原文件保住的整套逻辑（OkaForceNoUnlink / OkaStompAutoUnlink /
+    // keep-set 补登）已按用户要求撤除 —— 原版本来就不删原文件，那套是无用功。
     dispatch_sync(OkaSyncQueue(), ^{ gEngMainCount++; });
     orig_mzMain(self, _cmd);
+    // ★ v1.6.25：main() 返回 = 这个解压任务干完。此时清掉 v1.6.24 link 出来
+    //   的那个多余 .zip 名字。安全性三点：
+    //     ① unlink 只删**一个名字**，inode 要等所有 fd 关才释放，而 ipa 是同一
+    //        inode 的另一个硬链接 —— 无论解压器是否还开着 fd，ipa 都不受影响；
+    //     ② 只删登记过的路径，绝不碰用户自己的 zip；
+    //     ③ 解压器此刻已读完：main() 之后它不会再 stat / 重新打开该路径，
+    //        而在 start 时就删则没这个保证（那正是没提前删的原因）。
+    OkaCleanupZipLinks();
 }
 
 // ===========================================================================
@@ -4290,6 +4322,10 @@ static id OkaXferDiagResponse(void) {
     [d setObject:[NSNumber numberWithInteger:gZipRenameSeen] forKey:@"zipRenameSeen"];
     [d setObject:[NSNumber numberWithInteger:gZipRenameLinkOK] forKey:@"zipRenameLinkOK"];
     [d setObject:[NSNumber numberWithInteger:gZipRenameFallback] forKey:@"zipRenameFallback"];
+    // v1.6.25：解压完成后清掉的 .zip 名字数。期望 zipCleanup == zipRenameLinkOK
+    //   （link 出来的都清干净了）；小于它 = 还有 .zip 留在目录里
+    //   （解压 operation 没走 my_mzMain，或用户提前退了 App）。
+    [d setObject:[NSNumber numberWithInteger:gZipCleanupCount] forKey:@"zipCleanup"];
     [d setObject:[NSNumber numberWithInteger:gQNoVC] forKey:@"qNoVC"];
     [d setObject:[NSNumber numberWithInteger:gQGrace] forKey:@"qGrace"];
     [d setObject:[NSNumber numberWithInteger:gQClsFBC] forKey:@"clsFBC"];

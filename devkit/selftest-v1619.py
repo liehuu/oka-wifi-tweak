@@ -191,14 +191,8 @@ INJECTIONS = [
     # ---- S9b v1.6.24 自动改名 ----
     # 退回「直接 return YES 假装成功」：App 拿不存在的 .zip 解压 → 失败
     ("自动改名退回 return YES 假装成功", SYS.K_SYS_BATCH,
-     "    if (s && t && link(s, t) == 0) {\n"
-     "        dispatch_sync(OkaSyncQueue(), ^{ gZipRenameLinkOK++; });\n"
-     "        if (out_OK) *out_OK = YES;\n"
-     "        return;\n"
-     "    }",
-     "    if (out_OK) *out_OK = YES;\n"
-     "    return;\n"
-     "    if (0) {"),
+     "    if (s && t && link(s, t) == 0) {",
+     "    if (0 && s && t) {"),
     # 签名判定整个删掉 → hook 对所有 move/copy 生效，误伤用户正常操作
     ("自动改名删掉签名判定（误伤所有 move/copy）", SYS.K_SYS_BATCH,
      "static BOOL OkaIsAutoZipRename(NSString *src, NSString *dst) {",
@@ -207,6 +201,23 @@ INJECTIONS = [
     ("自动改名 link 失败不计数", SYS.K_SBX_BATCH if hasattr(SYS, 'K_SBX_BATCH') else SYS.K_SYS_BATCH,
      "    dispatch_sync(OkaSyncQueue(), ^{ gZipRenameFallback++; });\n}",
      "    /* 不计数 */\n}"),
+
+    # ---- S9c v1.6.25 清理 .zip ----
+    # ① 删除清理调用 → .zip 永远留在目录
+    ("v1.6.25 删掉 OkaCleanupZipLinks 调用", SYS.K_SYS_BATCH,
+     "    OkaCleanupZipLinks();",
+     "    /* 不清理 */"),
+    # ② 清理改成遍历目录删 → 误删用户自己的压缩包（数据事故）
+    ("v1.6.25 清理改成扫目录删", SYS.K_SYS_BATCH,
+     "        paths = [(gOkaZipLinkPaths ?: @[]) copy];\n"
+     "        [gOkaZipLinkPaths removeAllObjects];",
+     "        paths = [[NSFileManager defaultManager]\n"
+     "                 contentsOfDirectoryAtPath:@\"\" error:NULL];\n"
+     "        [gOkaZipLinkPaths removeAllObjects];"),
+    # ③ link 成功不登记 → 清理表空，恒清不掉
+    ("v1.6.25 link 成功不登记路径", SYS.K_SYS_BATCH,
+     "            if (![gOkaZipLinkPaths containsObject:dst]) [gOkaZipLinkPaths addObject:dst];",
+     "            /* 不登记 */"),
 
     # ---- S10 start 旁路自证 ----
     ("my_mzStart 去掉 startUnconfirmed 自证", SYS.K_SYS_STARTSELF,

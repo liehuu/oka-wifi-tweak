@@ -439,7 +439,12 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 > **v1.6.24 已针对 ipa→zip 自动改名做处理（先看下面 v1.6.23 的分析，再看这一条的执行）**：
 > 反汇编定位到 Blinker 主程序 0x10016b900 处一句 -[NSFileManager xxxItemAtPath:toPath:error:]（两个路径 + error 出参），其前在拼 pathExtension / '.'，其后立刻拼 "Copy and renamed to: " 日志串 —— **这就是自动改名的执行点**。
 > 做法：在 NSFileManager 的 move/copy × Path/URL 四个方法上挂钩，认出「同目录 && 目标是 .zip && 源不是 .zip && 源是普通文件」签名后，**不做 move/copy，改为 link()** —— .zip 成为同一 inode 的第二个名字：原名保住、App 拿 .zip 解压照样读得到、解压后 App 删 .zip 时原名自动存活。不直接拦的原因：直接 return YES 假装成功会让 App 拿一个不存在的 .zip 去解压而失败。link() 失败则退回原 move/copy，绝不比原来更糟。
-> 新增自证：zipRenameSeen（识别签名出现次数）/ zipRenameLinkOK（原名已保住）/ zipRenameFallback（link 失败退回）。plist 开关 NoZipRename（默认开）。
+> 新增自证：zipRenameSeen（识别签名出现次数）/ zipRenameLinkOK（原名已保住）/
+>  zipRenameFallback（link 失败退回）。plist 开关 NoZipRename（默认开）。
+>
+> **v1.6.25 实测跟进**：用户装机验证 v1.6.24 后反馈 —「点 ipa 后会新生成一个同名的 zip，但 **ipa 文件还在**」。这正是 link() 方案的预期形态：原名保住了，但多出一个 .zip 名字。
+> 本版在解压完成后把它清掉：`MZAsyncExtractionOperation` 的 `main()` 返回即解压任务干完，此时 `unlink` 那个 .zip 绝对安全 — unlink 只删**一个名字**，inode 要等所有 fd 关闭才释放，而 ipa 是同一 inode 的另一个硬链接，无论解压器是否还开着 fd 都不受影响。且只清登记过的路径，绝不碰用户自己的 zip。
+> 新增自证 `zipCleanup`：期望 `zipCleanup == zipRenameLinkOK`（link 出来的都清干净了）；小于它说明还有 .zip 留在目录（解压 operation 没走 my_mzMain，或用户提前退了 App）。
 >
 >（以下是 v1.6.23 的原始分析）
  `Blinker.LocalFileViewController` 的 mime 检测流程里。二进制证据：`Copy and renamed to: ` / `Open_archive_by_mime` / `Archive type mime: ` 紧跟在 `isOpenFromOtherApp` / `isOpenInsideSandbox` / `cloudDirectoryPickerNavigationViewController` 之后，属同一模块。它发生在**任何 UI 钩之前**，触发入口在插件挂得到的清单之外。要拦只能改 binary patch —— 那会破坏签名、影响 App 正常的 mime 分流（视频/文本也靠这条），风险不可接受。
