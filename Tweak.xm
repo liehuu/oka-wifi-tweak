@@ -356,6 +356,15 @@ static NSString  *gWebPassword = nil;   // 认证密码（空 = 不启用）
 //   默认开。想彻底隐藏入口时在偏好里写 EnableWebPasswordUI = false。
 static BOOL gEnableWebPasswordUI = YES;
 
+// v1.6.24 自动改名（声明必须放在 LoadPrefs 之前 —— LoadPrefs 在第 373 行
+// 就要读 gEnableNoZipRename；放在文件后部就是 
+// use of undeclared identifier。本工程第三次顺序错，前两次是
+// orig_avSetCategory 前向声明与裸 id→void* cast。）
+static BOOL      gEnableNoZipRename = YES; // plist NoZipRename 总闸
+static NSInteger gZipRenameSeen     = 0;   // 认出「自动改名成 .zip」的次数
+static NSInteger gZipRenameLinkOK   = 0;   // 已用 link 保住原名的次数
+static NSInteger gZipRenameFallback = 0;   // link 失败、退回原 move/copy 的次数
+
 // App 内保存设置用 NSUserDefaults（沙箱内，一定可写）。
 //   kPrefsPath 在 /var/mobile/Library/Preferences/，位于 App 沙箱之外，
 //   写入多半被拒，因此只作兼容读取与 best-effort 写入。
@@ -3673,11 +3682,7 @@ static NSTimeInterval gQDeclinedAt = -1e9;
 // v1.6.21：取消时记下**是哪个文件**被取消。原来只有时间戳，导致「取消后
 // 2 秒内点任何别的压缩包」都被当同批静默丢弃（装机反馈「不是每次都弹窗」）。
 static NSString *gQDeclinedPath = nil;
-static NSInteger gQBatchDrop = 0;
-static NSInteger gZipRenameSeen     = 0;   // 认出「自动改名成 .zip」的次数
-static NSInteger gZipRenameLinkOK   = 0;   // 已用 link 保住原名的次数
-static NSInteger gZipRenameFallback = 0;   // link 失败、退回原 move/copy 的次数
-static BOOL      gEnableNoZipRename = YES; // plist NoZipRename 总闸   // 同批收尾被丢弃的次数（预期行为，供判读）
+static NSInteger gQBatchDrop = 0;   // 同批收尾被丢弃的次数（预期行为，供判读）
 static NSMutableArray *gQPendingOps = nil;  // 待决 @[queue, op]
 static BOOL gQPromptShowing = NO;
 // 用户取消后同一批后续 operation 的收拢窗口（毫秒级同批 add，2s 足够）；

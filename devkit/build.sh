@@ -381,6 +381,20 @@ for sym in "qBatchDrop" "gQDeclinedPath" "gQBatchDrop"; do
     || { echo "✗ dylib 缺 ${sym}（同批丢弃判据会静默失效）"; exit 1; }
 done
 echo "✓ v1.6.22 dylib 指纹：qBatchDrop / gQDeclinedPath / gQBatchDrop 在"
+
+# ---------- 4-0k) 声明顺序守卫（v1.6.24 首轮 CI 栽在这） ----------
+# v1.6.24 首轮 CI 三 job 全红在 Build，根因是本机没有 clang 看不出的顺序错：
+#   gEnableNoZipRename 声明写在文件第 3684 行，LoadPrefs（第 421 行）就在用它。
+# 这是本工程第三次顺序错（前两次：orig_avSetCategory 前向声明、裸 id→void* cast）。
+# 判据：每个函数/全局的首次**真使用**不得早于其定义；前向声明（以 ; 结尾、
+# 无 {、带 static/extern）是合法提前声明，不算使用 —— 不排掉它就会每个前向
+# 声明都误报，假 FAIL 比漏报更能把人带偏。
+if ! python3 "$ROOT/devkit/check-order.py"; then
+  echo "✗ 声明顺序守卫未过：有标识符在定义之前就被使用（C99 下是
+       call to undeclared function / use of undeclared identifier）"
+  exit 1
+fi
+echo "✓ 声明顺序守卫通过（无「使用早于定义」）"
 # ---------- 4-0j) v1.6.22 撤除「保留原文件」后的闸门组合 ----------
 # 用户确认：原版本来就不删原文件，v1.6.16 起的 keep-set / 守删启发式 /
 #   unlinkOnSuccess 压制 / 六个删除通道拦截全是在解决不存在的问题，且给
