@@ -224,13 +224,15 @@ echo "✓ v1.6.16 用户增强：音频四钩+假装成功+Ambient降级+双开�
 
 # dylib 侧指纹：新功能的 selector / 类名必须进产物。
 # ObjC selector 走 __objc_methname → __cstring，grep -a 可查。
+# v1.6.22：「保留原文件」撤除，删除通道 selector（removeItemAtPath:error:）
+# 不再进产物 —— 从指纹里去掉，否则闸门会判"功能静默失效"。
 for sym in "AVAudioSession" "handleArchiveAction:" "handleExtractHereAction:" \
            "handleExtractionAction:toDir:" "fileExtractToAction:" \
-           "removeItemAtPath:error:" "beginToShowMoreViewOptionsAction"; do
+           "beginToShowMoreViewOptionsAction"; do
   grep -aq "$sym" "$BUILD/$NAME.dylib" \
-    || { echo "✗ dylib 缺 ${sym}（v1.6.16 对应功能会静默失效）"; exit 1; }
+    || { echo "✗ dylib 缺 ${sym}（解压确认入口会静默失效）"; exit 1; }
 done
-echo "✓ v1.6.16 dylib 指纹齐全（音频类名 / 点文件+解压 action / 删除通道 selector；v1.6.17 起含 handleArchiveAction:）"
+echo "✓ v1.6.22 dylib 指纹：音频类名 / 解压五入口 action / 更多菜单快照（删除通道指纹已撤）"
 
 # ---------- 4-0f) v1.6.18 引擎层收口闸门（v1.6.17 装机复测取证后新增） ----------
 # 用户实测 v1.6.17：点 ipa/zip 不弹窗、解压后原文件照删，/oka-xfer 自证
@@ -261,19 +263,17 @@ if ! python3 "$ROOT/devkit/selftest-v1618.py"; then
 fi
 echo "✓ v1.6.18 引擎层收口：start/main 强制 unlinkOnSuccess=NO / 网格点选按扩展名弹窗 / 守删启发式+bypass（15 破坏反证通过）"
 
-# dylib 侧指纹：收口赖以生效的 mangled 类名 / ivar 名 / 点选 selector。
-#   ObjC selector 走 __objc_methname；mangled 类名字面量与 "unlinkOnSuccess"
-#   走 __cstring，grep -a 可查。少任何一个 = 对应收口在产物里不存在，
-#   装机后就是 v1.6.17 的老形态（无提示、原文件照删）。
-for sym in "_TtC9BNArchive16MZAsyncOperation" \
-           "_TtC9BNArchive26MZAsyncExtractionOperation" \
+# dylib 侧指纹：收口赖以生效的 mangled 类名 / 点选 selector。
+#   ObjC selector 走 __objc_methname；mangled 类名字面量走 __cstring。
+# v1.6.22：unlinkOnSuccess 已随「保留原文件」撤除（不再写那个 ivar），
+#   从正向指纹去掉 —— 留着会让闸门判"功能静默失效"。
+for sym in "_TtC9BNArchive26MZAsyncExtractionOperation" \
            "_TtC7Blinker23FilesGridViewController" \
-           "unlinkOnSuccess" \
            "collectionView:didSelectItemAtIndexPath:"; do
   grep -aq "$sym" "$BUILD/$NAME.dylib" \
-    || { echo "✗ dylib 缺 ${sym}（v1.6.18 对应收口会静默失效）"; exit 1; }
+    || { echo "✗ dylib 缺 ${sym}（解压引擎/网格点选会静默失效）"; exit 1; }
 done
-echo "✓ v1.6.18 dylib 指纹齐全（引擎基类 / 提取操作 / 网格点选类 + unlinkOnSuccess + didSelect）"
+echo "✓ v1.6.22 dylib 指纹：提取操作类 / 网格点选类 + didSelect selector"
 
 # ---------- 4-0g) v1.6.19 系统层解压确认闸门（v1.6.18 装机复测取证后新增） ----------
 # v1.6.18 装机后 /oka-xfer 实锤 ver=v1.6.18（新版已装）、engStart=2 /
