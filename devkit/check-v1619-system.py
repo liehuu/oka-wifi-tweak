@@ -379,6 +379,31 @@ def run(code):
             "清理没有 gZipCleanupCount 计数：装机时分不清「没触发」与"
             "「触发了但 removeItem 失败」。")
 
+    # ---- S9d v1.6.26 清理必须覆盖取消出口 ----
+    # v1.6.25 装机数据：zipRenameLinkOK=2 / zipCleanup=0 / engMain=0 / qCancel=2
+    #   —— 用户全取消，operation 从未入队，my_mzMain 不跑，清理永不执行。
+    # 根因：改名（link）发生在弹窗之前，与用户选什么无关；收尾却只做了
+    #   「确认解压」那一条路。取消是最高频路径，漏它 = 整个清理白做。
+    # 判据：**两个出口**都要调 OkaCleanupZipLinks();
+    if code.count("OkaCleanupZipLinks();") < 2:
+        bad(K_SYS_BATCH,
+            "OkaCleanupZipLinks() 调用少于 2 处：清理只挂在一个出口上。"
+            "若只挂 my_mzMain（解压完成），用户点取消时 operation 从未入队、"
+            "main 不跑 → 清理永不执行（v1.6.25 装机实测 linkOK=2/cleanup=0）。")
+    # 取消分支必须调：OkaQDecide 的 else 块里要有（用「丢弃」注释定位 else 尾部）
+    qd = _fn_body(code, "static void OkaQDecide(")
+    if qd is not None:
+        ei = qd.find("} else {")
+        if ei < 0:
+            bad(K_SYS_BATCH, "OkaQDecide 找不到 else 取消分支。")
+        else:
+            tail = qd[ei:]
+            if "OkaCleanupZipLinks();" not in tail:
+                bad(K_SYS_BATCH,
+                    "取消分支（OkaQDecide 的 else）没有调 OkaCleanupZipLinks()："
+                    "用户点取消时 operation 从未入队、main 不跑 → link 出来的 "
+                    ".zip 永远清不掉。取消是最高频路径，这条漏了等于白做。")
+
     # ---- S10 start 自证「直接 start 绕过队列」 ----
     st = _fn_body(code, "static void my_mzStart(")
     if st is None:

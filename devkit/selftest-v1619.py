@@ -204,8 +204,10 @@ INJECTIONS = [
 
     # ---- S9c v1.6.25 清理 .zip ----
     # ① 删除清理调用 → .zip 永远留在目录
-    ("v1.6.25 删掉 OkaCleanupZipLinks 调用", SYS.K_SYS_BATCH,
+    ("解压完成路径删掉清理（my_mzMain 后不清）", SYS.K_SYS_BATCH,
+     "    //        而在 start 时就删则没这个保证（那正是没提前删的原因）。\n"
      "    OkaCleanupZipLinks();",
+     "    //        而在 start 时就删则没这个保证（那正是没提前删的原因）。\n"
      "    /* 不清理 */"),
     # ② 清理改成遍历目录删 → 误删用户自己的压缩包（数据事故）
     ("v1.6.25 清理改成扫目录删", SYS.K_SYS_BATCH,
@@ -218,6 +220,18 @@ INJECTIONS = [
     ("v1.6.25 link 成功不登记路径", SYS.K_SYS_BATCH,
      "            if (![gOkaZipLinkPaths containsObject:dst]) [gOkaZipLinkPaths addObject:dst];",
      "            /* 不登记 */"),
+
+    # ---- S9d v1.6.26 取消也要清 ----
+    # 只留 my_mzMain 一处清理（v1.6.25 的原形态）→ 取消路径清不掉
+    ("只保留 my_mzMain 一处清理（取消路径清不掉）", SYS.K_SYS_BATCH,
+     "        OkaCleanupZipLinks();",
+     "        /* 取消时不清 */"),
+    # 连 my_mzMain 那处也删 → 全都不清
+    ("清理函数体清空（zip 永远残留）", SYS.K_SYS_BATCH,
+     "        if ([fm fileExistsAtPath:p] && [fm removeItemAtPath:p error:&e]) {\n"
+     "            dispatch_sync(OkaSyncQueue(), ^{ gZipCleanupCount++; });\n"
+     "        }",
+     "        /* 什么都不删 */"),
 
     # ---- S10 start 旁路自证 ----
     ("my_mzStart 去掉 startUnconfirmed 自证", SYS.K_SYS_STARTSELF,

@@ -258,8 +258,16 @@
 //     不直接拦的原因：直接拦会让 App 拿不存在的 .zip 去解压而失败，本地无法
 //     验证那条路；link 两条路都通。link 失败则退回原 move/copy（gZipRenameFallback）。
 //   自证：zipRenameSeen / zipRenameLinkOK / zipRenameFallback。
+//   v1.6.26：取消时也要清 link 出来的 .zip。
+//     v1.6.25 装机数据：zipRenameSeen=2 / zipRenameLinkOK=2 / zipCleanup=0，
+//     同时 engMain=0 / engStart=0、qOK=0 / qCancel=2 —— 用户两次全取消。
+//     根因：清理只挂在 my_mzMain（解压完成）上，而取消时 operation 从未
+//     入队、main 不会跑 → 清理永不执行。改名发生在弹窗之前，与用户选什么
+//     无关；收尾却只做了解压那一条路。取消是最高频路径，漏它 = 白做。
+//     修：两个出口都清（取消 → 立刻清；确认 → my_mzMain 返回后清，保留）。
+//     OkaCleanupZipLinks 幂等，两条路都调安全。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.25"
+#define OKA_BUILD_TAG @"v1.6.26"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -4079,6 +4087,14 @@ static void OkaQDecide(BOOL proceed) {
             if (cancelledPath.length) gQDeclinedPath = [cancelledPath copy];
         });
         // 丢弃：operation 从未入队，解压不发生。
+        // ★ v1.6.26 装机实测的根因：清理原先只挂在 my_mzMain（解压完成）上，
+        //   而用户点取消时 operation 从未入队、main 不会跑 → 清理永不执行。
+        //   v1.6.25 数据就是这个形态：linkOK=2 而 cleanup=0、engMain=0、qCancel=2。
+        //   **改名发生在弹窗之前，与用户选什么无关** —— 所以取消这条最高频的
+        //   路也必须收尾，否则等于整个清理白做。
+        //   安全性同 my_mzMain：只删登记表里的 .zip 名字，不碰 ipa（另一硬链接），
+        //   也不碰用户自己的 zip。
+        OkaCleanupZipLinks();
     }
 }
 
