@@ -161,11 +161,32 @@ INJECTIONS = [
      "        dispatch_sync(OkaSyncQueue(), ^{ gQGrace++; });\n"
      "        return;"),
     ("宽限条件写死 NO", SYS.K_SYS_GRACE,
-     "    if (now - gExtConfirmedAt < kOkaExtConfirmGrace) {\n"
+     "    if (sameOpFile && now - gExtConfirmedAt < kOkaExtConfirmGrace) {\n"
      "        dispatch_sync(OkaSyncQueue(), ^{ gQGrace++; });",
      "    if (NO) {\n"
      "        dispatch_sync(OkaSyncQueue(), ^{ gQGrace++; });"),
 
+
+    # ---- S7b 系统层宽限必须比对文件（v1.6.23 修回归） ----
+    # 只看时间：解压过一次后 120s 内点任何压缩包都被静默放行
+    ("系统层宽限退回只看时间（一次之后不弹）", SYS.K_SYS_BATCH,
+     "    BOOL sameOpFile = NO;\n"
+     "    NSString *opPath = OkaPathFromExtractionOp(op);\n"
+     "    if (opPath.length && gOkaGracePath.length\n"
+     "        && [opPath isEqualToString:gOkaGracePath]) {\n"
+     "        sameOpFile = YES;\n"
+     "    }\n"
+     "    if (sameOpFile && now - gExtConfirmedAt < kOkaExtConfirmGrace) {",
+     "    if (YES && now - gExtConfirmedAt < kOkaExtConfirmGrace) {"),
+    # 连文件名比对整段都删掉：宽限只看时间 → 一次之后永不弹
+    ("系统层宽限删掉文件名比对整段", SYS.K_SYS_BATCH,
+     "    BOOL sameOpFile = NO;\n"
+     "    NSString *opPath = OkaPathFromExtractionOp(op);\n"
+     "    if (opPath.length && gOkaGracePath.length\n"
+     "        && [opPath isEqualToString:gOkaGracePath]) {\n"
+     "        sameOpFile = YES;\n"
+     "    }\n",
+     "    BOOL sameOpFile = YES;\n"),
 
     # ---- S10 start 旁路自证 ----
     ("my_mzStart 去掉 startUnconfirmed 自证", SYS.K_SYS_STARTSELF,

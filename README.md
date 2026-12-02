@@ -436,7 +436,10 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 
 > **v1.6.22 重要更正**：用户实测澄清 —— **原版本来就不删原文件**。v1.6.16 起的 keep-set / 守删启发式 / `unlinkOnSuccess` 压制 / 六个删除通道拦截，全是在解决一个不存在的问题，还给 App 带来误伤风险（拦删除可能影响其它流程）。**整套已撤除（约 290 行）**，只保留「弹窗确认」这一件事。
 >
-> **仍未解决**：点 ipa 时文件会被改名成 zip。用户实测确认：**弹窗出现时 ipa 已经变成 zip 了** —— 改名发生在弹窗之前，而触发它的入口在本插件挂不到的那段代码里（`engGrid` 恒 0 已证 Blinker 类钩不触发）。下一版处理。
+> **v1.6.23 ipa→zip 彻底分析结论（拦不住，只能接受）**：改名的代码在 `Blinker.LocalFileViewController` 的 mime 检测流程里。二进制证据：`Copy and renamed to: ` / `Open_archive_by_mime` / `Archive type mime: ` 紧跟在 `isOpenFromOtherApp` / `isOpenInsideSandbox` / `cloudDirectoryPickerNavigationViewController` 之后，属同一模块。它发生在**任何 UI 钩之前**，触发入口在插件挂得到的清单之外。要拦只能改 binary patch —— 那会破坏签名、影响 App 正常的 mime 分流（视频/文本也靠这条），风险不可接受。
+>
+>（原 v1.6.22 的表述）
+用户实测确认：**弹窗出现时 ipa 已经变成 zip 了** —— 改名发生在弹窗之前，而触发它的入口在本插件挂不到的那段代码里（`engGrid` 恒 0 已证 Blinker 类钩不触发）。下一版处理。
 >
 > 已删自证字段：`keepHits` / `keepLive` / `keepOff` / `engUnlinkOff` / `engUnlinkSeen` / `guardHits` / `delCalls` / `delHits` / `autoUnlinkStomped` / `autoUnlinkWasOn`。保留：`extPrompt` / `extOK` / `extCancel` / `extNoPath` / `qHook` / `qSeen` / `qExtract` / `qPrompt` / `qOK` / `qCancel` / `qNoVC` / `qGrace` / `qBatchDrop` / `clsFBC` / `clsGrid` / `clsExt` / `startUnconfirmed` / `engStart` / `engMain` / `engGrid` / `ver`。
 
@@ -547,6 +550,8 @@ if (!vc.navigationController) return;   // ← 这条判据本身是错的
 | `clsExt` | `MZAsyncExtractionOperation` mangled 名命中 | 1 = 解压框架与我分析的一致（系统层方案的前提） |
 | `engUnlinkSeen` | 找到 `unlinkOnSuccess` ivar 的次数 | **>0 而 `engUnlinkOff` 为 0 = 开关本来就是 NO**（正常）；两者都 0 = ivar 名/框架变了，写不到 |
 | `startUnconfirmed` | `start` 触发时 `addOperation:` 钩从未命中 | >0 = 该 build 绕过队列直接 start —— 下一版改挂 `start` 前缀即可一次定位 |
+
+> **v1.6.23 修 v1.6.21 漏掉的同一处 bug**：v1.6.21 只给 UI 五钩加了「同一文件」判定，**系统层 `my_qAddOperation` 这条路漏了** —— 它的宽限判据仍只看时间，结果是「只要解压过一次就不再弹」。现在两处判据一致：时间窗内 **且同一文件**才宽限放行；拿不到 operation 路径时**不**放行（放行就等于一次之后永不弹）。
 
 **判读顺序（照这个走，不要跳）**：`ver` → `qHook` → `qSeen` → `qExtract` → `qPrompt` → `qOK/qCancel`；分不清「设备 build 是否和我分析的一致」时看 `clsFBC/clsGrid/clsExt`。
 

@@ -286,9 +286,32 @@ def run(code):
             bad(K_SYS_BATCH, "OkaQDecide 没有复位 gQPromptShowing："
                              "弹过一次之后永远不再弹窗。")
 
+    # ---- S7b 系统层宽限必须比对文件（v1.6.23 修回归） ----
+    # v1.6.21 只给 UI 五钩加了 sameFile，系统层这条路漏了 —— 结果是
+    # 「只要解压过一次就不再弹」。两处判据必须一致。
+    # 必须是**真的比对**：出现 isEqualToString:gOkaGracePath，
+    # 且宽限 if 的前缀里有那个布尔结果变量。只提变量名不算
+    # （可以写成 BOOL same = YES; ... if (same && 时间) —— 那是假比对）。
+    if not re.search(r"isEqualToString:\s*gOkaGracePath", qb):
+        bad(K_SYS_BATCH,
+            "系统层宽限判据没有拿 operation 路径与 gOkaGracePath 做真比对："
+            "只看时间（now - gExtConfirmedAt < 120s）时，解压过一次后两分钟内"
+            "点任何压缩包都被静默放行 —— 正是用户反馈的「解压过一次就不再弹」。")
+    elif not re.search(r"if\s*\(\s*sameOpFile\s*&&\s*now\s*-\s*gExtConfirmedAt\s*<", qb):
+        bad(K_SYS_BATCH,
+            "系统层宽限 if 的前缀没有 sameOpFile 文件判定（看似比对了但没用）："
+            "宽限条件实际只看时间，一次解压后 120s 内永不弹窗。")
+
     # ---- S8 确认宽限 ----
+    # ★ v1.6.23：不能再按 "if (now - gExtConfirmedAt < kOkaExtConfirmGrace)"
+    #   这个精确串取块 —— 宽限判据现在是
+    #   `if (sameOpFile && now - gExtConfirmedAt < kOkaExtConfirmGrace)`，
+    #   精确串匹配会直接失效（今天实测踩到）。改成按 { 起的花括号配对取块，
+    #   这样前置条件怎么改都不影响判据。
     if qb is not None:
         gr = _fn_body(qb, "if (now - gExtConfirmedAt < kOkaExtConfirmGrace)")
+        if gr is None:
+            gr = _fn_body(qb, "now - gExtConfirmedAt < kOkaExtConfirmGrace")
         if gr is None:
             bad(K_SYS_GRACE, "my_qAddOperation 缺 kOkaExtConfirmGrace 确认宽限分支。")
         else:

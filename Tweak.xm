@@ -231,8 +231,24 @@
 //     ipa 已经变成 zip 了 —— 改名发生在弹窗之前，而触发它的入口在本插件
 //     挂不到的那段代码里（engGrid 恒 0 已证 Blinker 类钩不触发）。
 //     下一版处理，方向是「目录快照 + 取消后回滚改名」。
+//   v1.6.23：两件事。
+//   【① 修「解压过一次就不再弹」】v1.6.21 只修了 UI 五钩那条路
+//     （OkaMaybeConfirmExtract 加了 sameFile），**系统层这条路漏了**：
+//     my_qAddOperation 里的宽限判据仍只看时间（now - gExtConfirmedAt
+//     < 120s），把用户点完一次解压后两分钟内的所有解压请求都当"同批"
+//     静默放行。现在两处判据一致：时间窗内 **且同一文件**才宽限。
+//     拿不到 operation 路径时（mzFile 是 Swift struct）**不**放行 ——
+//     放行就等于"一次之后永不弹"，那不是 conservative，是 tmplibo。
+//   【② ipa→zip 改名结论】彻底分析后确认**拦不住，只能接受**：
+//     改名的代码在 Blinker.LocalFileViewController 的 mime 检测流程里
+//     （二进制证据：Copy and renamed to: / Open_archive_by_mime /
+//       Archive type mime: 紧跟在 isOpenFromOtherApp / isOpenInsideSandbox
+//       / cloudDirectoryPicker 之后，属同一模块）。它发生在**任何 UI 钩
+//     之前**，且触发它的入口（LocalFileViewController 那条链）在我挂得到
+//     的入口清单之外。要拦它只能改 binary patch —— 那会破坏签名、
+//     影响 App 的正常 mime 分流（视频/文本也靠这条），风险不可接受。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.22"
+#define OKA_BUILD_TAG @"v1.6.23"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -3962,11 +3978,27 @@ static void my_qAddOperation(id self, SEL _cmd, id op) {
     // 在解压真正完成那一刻再续期（见 my_mzMain），否则每次都在这里把窗口
     // 重置，宽限判断恒真 → 永远不弹窗。
     NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-    if (now - gExtConfirmedAt < kOkaExtConfirmGrace) {
+    // ★ v1.6.23 修 v1.6.21 漏掉的同一处 bug：这个分支原来**只看时间**
+    //   （now - gExtConfirmedAt < 120s），把用户点完一次解压后两分钟内
+    //   的所有解压请求都当"同批"静默放行 —— 正是用户反馈的
+    //   「只要解压过一次就不再弹了」。v1.6.21 只修了 UI 五钩那条路
+    //   （OkaMaybeConfirmExtract 加了 sameFile），系统层这条路漏了。
+    // 现在与 UI 路径一致：时间窗内 **且同一文件** 才宽限放行。
+    BOOL sameOpFile = NO;
+    NSString *opPath = OkaPathFromExtractionOp(op);
+    if (opPath.length && gOkaGracePath.length
+        && [opPath isEqualToString:gOkaGracePath]) {
+        sameOpFile = YES;
+    }
+    if (sameOpFile && now - gExtConfirmedAt < kOkaExtConfirmGrace) {
         dispatch_sync(OkaSyncQueue(), ^{ gQGrace++; });
         orig_qAddOperation(self, _cmd, op);
         return;
     }
+    // 拿不到 operation 路径（mzFile 是 Swift struct，keepLive 真的可能是 0）：
+    // 这种情况下**不能**放行 —— 放行就等于"一次之后永不弹"。
+    // 换成弹窗问一次，让用户自己决定；同批收尾由下面同批判据兜。
+    if (opPath.length) gOkaGracePath = [opPath copy];
     // ★ v1.6.21 修一个真 bug：原来是
     //     if (now - gQDeclinedAt < kOkaQBatchWindow) return;
     //   直接 return = **不调 orig，operation 永久丢失**，而且没有任何痕迹。
