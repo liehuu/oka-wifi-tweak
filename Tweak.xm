@@ -247,8 +247,19 @@
 //     之前**，且触发它的入口（LocalFileViewController 那条链）在我挂得到
 //     的入口清单之外。要拦它只能改 binary patch —— 那会破坏签名、
 //     影响 App 的正常 mime 分流（视频/文本也靠这条），风险不可接受。
+//   v1.6.24：废掉「点压缩包后自动改名成 .zip」（用户反馈 ipa / .uip 都中招）。
+//     根因（反汇编实证）：Blinker 0x10016b900 处一句 -[NSFileManager xxxItemAtPath:toPath:error:]，前面在拼 pathExtension，
+//     后面立刻拼 "Copy and renamed to: "。App 对不识别的扩展名先探测内容
+//     （mime sniff），认出是压缩包就改名成 .zip 再喂解压器 —— 所以按扩展名
+//     拦不住，但改名必经 NSFileManager。
+//     做法：认出「同目录 && 目标 .zip && 源非 zip && 源是文件」签名后，不做
+//     move/copy，改为 link() 让 .zip 成为同一 inode 的第二个名字：原名保住、
+//     App 拿 .zip 解压照样读得到、解压后 App 删 .zip 时原名自动存活。
+//     不直接拦的原因：直接拦会让 App 拿不存在的 .zip 去解压而失败，本地无法
+//     验证那条路；link 两条路都通。link 失败则退回原 move/copy（gZipRenameFallback）。
+//   自证：zipRenameSeen / zipRenameLinkOK / zipRenameFallback。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.23"
+#define OKA_BUILD_TAG @"v1.6.24"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -399,6 +410,7 @@ static void LoadPrefs(void) {
     if (d[@"BlockAudio"])     gEnableBlockAudio   = [d[@"BlockAudio"] boolValue];
     if (d[@"AllowHostAudio"]) gAllowHostAudio     = [d[@"AllowHostAudio"] boolValue];
     if (d[@"ArchivePrompt"])  gEnableArchivePrompt = [d[@"ArchivePrompt"] boolValue];
+    if (d[@"NoZipRename"])    gEnableNoZipRename   = [d[@"NoZipRename"] boolValue];
     if (d[@"EnableFixedAddr"])   gEnableFixedAddr   = [d[@"EnableFixedAddr"] boolValue];
     if (d[@"EnableFixedPort"])   gEnableFixedPort   = [d[@"EnableFixedPort"] boolValue];
     if (d[@"FixedPort"]) {
@@ -3661,7 +3673,11 @@ static NSTimeInterval gQDeclinedAt = -1e9;
 // v1.6.21：取消时记下**是哪个文件**被取消。原来只有时间戳，导致「取消后
 // 2 秒内点任何别的压缩包」都被当同批静默丢弃（装机反馈「不是每次都弹窗」）。
 static NSString *gQDeclinedPath = nil;
-static NSInteger gQBatchDrop = 0;   // 同批收尾被丢弃的次数（预期行为，供判读）
+static NSInteger gQBatchDrop = 0;
+static NSInteger gZipRenameSeen     = 0;   // 认出「自动改名成 .zip」的次数
+static NSInteger gZipRenameLinkOK   = 0;   // 已用 link 保住原名的次数
+static NSInteger gZipRenameFallback = 0;   // link 失败、退回原 move/copy 的次数
+static BOOL      gEnableNoZipRename = YES; // plist NoZipRename 总闸   // 同批收尾被丢弃的次数（预期行为，供判读）
 static NSMutableArray *gQPendingOps = nil;  // 待决 @[queue, op]
 static BOOL gQPromptShowing = NO;
 // 用户取消后同一批后续 operation 的收拢窗口（毫秒级同批 add，2s 足够）；
@@ -3787,6 +3803,100 @@ static BOOL OkaLooksLikeArchivePath(NSString *p) {
                 @"z", @"lz4", @"bz", @"cpio", @"iso", nil];
     });
     return [exts containsObject:[p pathExtension].lowercaseString];
+}
+
+// ---------------------------------------------------------------------------
+// v1.6.24：废掉「点压缩包后自动改名成 .zip」（用户反馈 ipa / .uip 都中招）
+// ---------------------------------------------------------------------------
+// 【根因（反汇编实证，不是猜）】
+//   Blinker 主程序 0x10016b900 处有一句 ObjC 调用，形态是标准的
+//   -[NSFileManager xxxItemAtPath:toPath:error:]（两个路径 + error 出参）；
+//   它前面 0x10016b72c 在做 pathExtension / '.' 的字符串拼接，
+//   它后面 0x10016b97c 立刻拼出 "Copy and renamed to: " 日志串。
+//   判定链：App 对扩展名不识别的文件先探测内容（mime sniff），一旦认定为
+//   压缩包，就把它改名 / 复制成 .zip 再喂解压器。所以按扩展名拦不住
+//   （识别是按内容做的），但**改名这一步必经 NSFileManager**。
+//
+// 【做法】认出自动改名签名后，不做 move/copy，改为 link() 让 .zip 成为
+//   同一 inode 的第二个名字。为什么不直接拦：直接拦会让 App 拿一个不存在
+//   的 .zip 去解压而失败，而本地无环境验证不了那条路；link 则两条路都通。
+//   link 失败（不同卷 / 保护等级 / 沙盒限制）时退回原 move/copy，绝不比
+//   今天更糟，退回也计数。
+// ---------------------------------------------------------------------------
+
+// 自动改名签名。拿不准一律返回 NO —— 宁可漏，不可误伤用户的正常移动/复制。
+static BOOL OkaIsAutoZipRename(NSString *src, NSString *dst) {
+    if (![src isKindOfClass:[NSString class]] || ![dst isKindOfClass:[NSString class]]) return NO;
+    if (!src.length || !dst.length) return NO;
+    if (![[src stringByDeletingLastPathComponent]
+            isEqualToString:[dst stringByDeletingLastPathComponent]]) return NO;  // 只认同目录
+    NSString *se = [src pathExtension].lowercaseString;
+    NSString *de = [dst pathExtension].lowercaseString;
+    if (![de isEqualToString:@"zip"]) return NO;    // 目标必须是 .zip
+    if ([se isEqualToString:@"zip"]) return NO;    // 本来就是 zip，别碰
+    BOOL isDir = NO;
+    if (![[NSFileManager defaultManager] fileExistsAtPath:src isDirectory:&isDir]) return NO;
+    if (isDir) return NO;                          // 只处理文件
+    return YES;
+}
+
+static void OkaZipRenameDivert(NSString *src, NSString *dst, BOOL *out_OK) {
+    dispatch_sync(OkaSyncQueue(), ^{ gZipRenameSeen++; });
+    const char *s = [src fileSystemRepresentation];
+    const char *t = [dst fileSystemRepresentation];
+    if (s && t && link(s, t) == 0) {
+        dispatch_sync(OkaSyncQueue(), ^{ gZipRenameLinkOK++; });
+        if (out_OK) *out_OK = YES;
+        return;
+    }
+    // link 失败：让调用方接着走 orig_（退回原语义）
+    dispatch_sync(OkaSyncQueue(), ^{ gZipRenameFallback++; });
+}
+
+static BOOL (*orig_nsfm_movePath)(id, SEL, NSString *, NSString *, NSError **);
+static BOOL my_nsfm_movePath(id self, SEL _cmd, NSString *src, NSString *dst,
+                             NSError **err) {
+    if (gEnableNoZipRename && OkaIsAutoZipRename(src, dst)) {
+        BOOL ok = NO;
+        OkaZipRenameDivert(src, dst, &ok);
+        if (ok) return YES;
+    }
+    return orig_nsfm_movePath(self, _cmd, src, dst, err);
+}
+
+static BOOL (*orig_nsfm_moveURL)(id, SEL, NSURL *, NSURL *, NSError **);
+static BOOL my_nsfm_moveURL(id self, SEL _cmd, NSURL *src, NSURL *dst,
+                            NSError **err) {
+    NSString *sp = [src path], *dp = [dst path];
+    if (gEnableNoZipRename && sp.length && dp.length && OkaIsAutoZipRename(sp, dp)) {
+        BOOL ok = NO;
+        OkaZipRenameDivert(sp, dp, &ok);
+        if (ok) return YES;
+    }
+    return orig_nsfm_moveURL(self, _cmd, src, dst, err);
+}
+
+static BOOL (*orig_nsfm_copyPath)(id, SEL, NSString *, NSString *, NSError **);
+static BOOL my_nsfm_copyPath(id self, SEL _cmd, NSString *src, NSString *dst,
+                             NSError **err) {
+    if (gEnableNoZipRename && OkaIsAutoZipRename(src, dst)) {
+        BOOL ok = NO;
+        OkaZipRenameDivert(src, dst, &ok);
+        if (ok) return YES;
+    }
+    return orig_nsfm_copyPath(self, _cmd, src, dst, err);
+}
+
+static BOOL (*orig_nsfm_copyURL)(id, SEL, NSURL *, NSURL *, NSError **);
+static BOOL my_nsfm_copyURL(id self, SEL _cmd, NSURL *src, NSURL *dst,
+                            NSError **err) {
+    NSString *sp = [src path], *dp = [dst path];
+    if (gEnableNoZipRename && sp.length && dp.length && OkaIsAutoZipRename(sp, dp)) {
+        BOOL ok = NO;
+        OkaZipRenameDivert(sp, dp, &ok);
+        if (ok) return YES;
+    }
+    return orig_nsfm_copyURL(self, _cmd, src, dst, err);
 }
 
 // 最上层可视 VC（弹确认窗用）。presentedViewController / Nav / Tab 逐层
@@ -4168,6 +4278,13 @@ static id OkaXferDiagResponse(void) {
     [d setObject:[NSNumber numberWithInteger:gQStartUnconfirmed] forKey:@"startUnconfirmed"];
     // v1.6.22：同批收尾被丢弃的次数。qExtract-qPrompt 的差值应 ≈ 它 + qGrace。
     [d setObject:[NSNumber numberWithInteger:gQBatchDrop] forKey:@"qBatchDrop"];
+    // v1.6.24：自动改名是否被废掉
+    //   zipRenameSeen     >0 = 识别签名真的出现了（App 确实在改名）
+    //   zipRenameLinkOK   >0 = 原名已保住（用户说的「变成 zip」应消失）
+    //   zipRenameFallback >0 = link 失败退回原名操作（仍会变 zip，但没坏）
+    [d setObject:[NSNumber numberWithInteger:gZipRenameSeen] forKey:@"zipRenameSeen"];
+    [d setObject:[NSNumber numberWithInteger:gZipRenameLinkOK] forKey:@"zipRenameLinkOK"];
+    [d setObject:[NSNumber numberWithInteger:gZipRenameFallback] forKey:@"zipRenameFallback"];
     [d setObject:[NSNumber numberWithInteger:gQNoVC] forKey:@"qNoVC"];
     [d setObject:[NSNumber numberWithInteger:gQGrace] forKey:@"qGrace"];
     [d setObject:[NSNumber numberWithInteger:gQClsFBC] forKey:@"clsFBC"];
@@ -4604,6 +4721,26 @@ static void OkaWiFiInit(void) {
                            (IMP)my_qAddOperation, (void **)&orig_qAddOperation,
                            "-[NSOperationQueue addOperation:]（v1.6.19 系统层解压确认）");
         gQHookOK = orig_qAddOperation ? 1 : 0;
+
+        // ---- v1.6.24：废掉「自动改名成 .zip」 ----
+        // 源头的内容识别拦不住（改二进制 = 破坏签名 + 误伤 mime 分流），
+        // 但改名必经 NSFileManager：把 move/copy 换成 link，原名保住、
+        // .zip 仍是同一份内容，App 的解压管线照常能读。
+        {
+            Class nsfm = [NSFileManager class];
+            HookInstanceMethod(nsfm, @selector(moveItemAtPath:toPath:error:),
+                               (IMP)my_nsfm_movePath, (void **)&orig_nsfm_movePath,
+                               "-[NSFileManager moveItemAtPath:toPath:error:]");
+            HookInstanceMethod(nsfm, @selector(moveItemAtURL:toURL:error:),
+                               (IMP)my_nsfm_moveURL, (void **)&orig_nsfm_moveURL,
+                               "-[NSFileManager moveItemAtURL:toURL:error:]");
+            HookInstanceMethod(nsfm, @selector(copyItemAtPath:toPath:error:),
+                               (IMP)my_nsfm_copyPath, (void **)&orig_nsfm_copyPath,
+                               "-[NSFileManager copyItemAtPath:toPath:error:]");
+            HookInstanceMethod(nsfm, @selector(copyItemAtURL:toURL:error:),
+                               (IMP)my_nsfm_copyURL, (void **)&orig_nsfm_copyURL,
+                               "-[NSFileManager copyItemAtURL:toURL:error:]");
+        }
 
         // ---- v1.6.20：装备即压 App 自己的 autoUnlink ----
         // App 设置面板里那个 autoUnlinkSwitch 的持久值

@@ -188,6 +188,26 @@ INJECTIONS = [
      "    }\n",
      "    BOOL sameOpFile = YES;\n"),
 
+    # ---- S9b v1.6.24 自动改名 ----
+    # 退回「直接 return YES 假装成功」：App 拿不存在的 .zip 解压 → 失败
+    ("自动改名退回 return YES 假装成功", SYS.K_SYS_BATCH,
+     "    if (s && t && link(s, t) == 0) {\n"
+     "        dispatch_sync(OkaSyncQueue(), ^{ gZipRenameLinkOK++; });\n"
+     "        if (out_OK) *out_OK = YES;\n"
+     "        return;\n"
+     "    }",
+     "    if (out_OK) *out_OK = YES;\n"
+     "    return;\n"
+     "    if (0) {"),
+    # 签名判定整个删掉 → hook 对所有 move/copy 生效，误伤用户正常操作
+    ("自动改名删掉签名判定（误伤所有 move/copy）", SYS.K_SYS_BATCH,
+     "static BOOL OkaIsAutoZipRename(NSString *src, NSString *dst) {",
+     "static BOOL OkaIsAutoZipRename_REMOVED(NSString *src, NSString *dst) {"),
+    # link 失败不计数
+    ("自动改名 link 失败不计数", SYS.K_SBX_BATCH if hasattr(SYS, 'K_SBX_BATCH') else SYS.K_SYS_BATCH,
+     "    dispatch_sync(OkaSyncQueue(), ^{ gZipRenameFallback++; });\n}",
+     "    /* 不计数 */\n}"),
+
     # ---- S10 start 旁路自证 ----
     ("my_mzStart 去掉 startUnconfirmed 自证", SYS.K_SYS_STARTSELF,
      "            if (gQAddSeen == 0) gQStartUnconfirmed++;",
@@ -230,6 +250,7 @@ ALL_KEYS = [
     SYS.K_SYS_TAG, SYS.K_SYS_REG, SYS.K_SYS_FILTER, SYS.K_SYS_PROMPTVC,
     SYS.K_SYS_OK, SYS.K_SYS_CANCEL, SYS.K_SYS_BATCH, SYS.K_SYS_GRACE,
     # v1.6.22：K_SYS_UNLINK 随「保留原文件」功能撤除，判据已删。
+    SYS.K_SYS_BATCH,
     SYS.K_SYS_STARTSELF, SYS.K_SYS_XFER, SYS.K_SYS_ARC,
 ]
 

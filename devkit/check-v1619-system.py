@@ -321,6 +321,25 @@ def run(code):
                 bad(K_SYS_GRACE, "宽限分支没有 orig 放行：确认后同批其余 "
                                  "operation 被静默吞掉，解压只做一半。")
 
+    # ---- S9b v1.6.24 自动改名：必须做真比对且必须用 link ----
+    # 拦 rename 的正确形态是「认出签名后 link()，而不是直接 return 假装成功」。
+    # 直接拦会让 App 拿一个不存在的 .zip 去解压而失败。
+    # 必须匹配**函数定义**（static BOOL + 两个 NSString\* 形参），不能只匹配调用点：
+    # 把定义改名而调用点不变时，调用点匹配仍然命中 —— 判据就变成摆设。
+    if not re.search(r"static\s+BOOL\s+OkaIsAutoZipRename\(NSString\s+\*\w+\s*,\s*NSString\s+\*\w+\)", code):
+        bad(K_SYS_BATCH,
+            "v1.6.24 找不到 OkaIsAutoZipRename：没有自动改名签名判定，"
+            "hook 会对所有 move/copy 生效，必然误伤用户正常的移动与复制。")
+    if not re.search(r"if\s*\(\s*s\s*&&\s*t\s*&&\s*link\(\s*s\s*,\s*t\s*\)\s*==\s*0\s*\)", code):
+        bad(K_SYS_BATCH,
+            "认出自动改名后没有走 link()：直接 return YES 假装 move 成功时，"
+            "App 会拿一个不存在的 .zip 去解压 → 解压失败。必须 link() 让 "
+            ".zip 成为同一 inode 的第二个名字。")
+    if "gZipRenameFallback++" not in code:
+        bad(K_SYS_BATCH,
+            "link 失败没有 gZipRenameFallback 计数：装机时分不清"
+            "「没触发」与「触发了但 link 失败退回原名操作」。")
+
     # ---- S10 start 自证「直接 start 绕过队列」 ----
     st = _fn_body(code, "static void my_mzStart(")
     if st is None:
