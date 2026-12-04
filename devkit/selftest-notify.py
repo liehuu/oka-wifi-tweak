@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""check-notify.py 的反证：每条判据都要有一个能让它变红的破坏样本。
+
+原则：一个不能失败的判据不是判据，是装饰。
+反向三段式：注入成功（文件真改了）→ 该报的报了 → 还原后复跑干净。
+"""
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+JS = "web/oka-wifi.js"
+CSS = "web/oka-wifi.css"
+GATE = "devkit/check-notify.py"
+
+# (名称, 文件, 锚点原文, 破坏后)
+CASES = [
+    ("N1 fixed → static（又变文档流）", CSS,
+     "#oka-toasts {\n  position: fixed;",
+     "#oka-toasts {\n  position: static;"),
+
+    ("N1 去掉 pointer-events:none（挡页面点击）", CSS,
+     "  font-size: 13px;\n  pointer-events: none;\n}",
+     "  font-size: 13px;\n}"),
+
+    ("N2 去掉限量淘汰", JS,
+     "      while (items.length >= MAX) { remove(items[0]); }",
+     "      /* 不限量 */"),
+
+    ("N3 去掉同 key 去重判断", JS,
+     "        if (items[i].key !== key) { continue; }",
+     "        if (YES) { continue; }"),
+
+    ("N3 去掉累计计数", JS,
+     "        it.count += 1;",
+     "        /* 不计数 */"),
+
+    ("N4 去掉自动消失计时", JS,
+     "      it.timer = setTimeout(function () { remove(it); }, TTL[it.level] || 6000);",
+     "      /* 不自动消失 */"),
+
+    ("N4 去掉 mouseenter 暂停", JS,
+     "      el.on('mouseenter', function () {",
+     "      el.on('oka-no-enter', function () {"),
+
+    ("N5 去掉 JS 一键清除绑定", JS,
+     "oka-toasts-clear', function () { clear(); });",
+     "oka-toasts-clear-x', function () { clear(); });"),
+    ("N5 去掉 CSS 清除按钮规则", CSS,
+     '#oka-toasts .oka-toasts-clear {',
+     '#oka-toasts .oka-toasts-clear-x {'),
+
+    ("N6 showResult 改回文档流", JS,
+     "    OkaToast.show(level, html);\n  }\n\n  function clearResult()",
+     "    $('#alerts').prepend('<div>' + html + '</div>');\n  }\n\n  function clearResult()"),
+
+    ("N7 初始化失败改回 prepend alert", JS,
+     "          OkaToast.show('danger',",
+     "          $('.container').first().prepend(\n            '<div class=\"alert alert-warning\">初始化失败</div>');\n          OkaToast.show('danger',"),
+
+    ("N8 空容器常驻", JS,
+     "      $('#oka-toasts').toggle(items.length > 0);",
+     "      $('#oka-toasts').show();"),
+]
+
+BENIGN = [
+    ("加一条提到通知的注释", JS,
+     "  // v1.6.28 通知浮层 OkaToast",
+     "  // v1.6.29 又加一句无关注释\n  // v1.6.28 通知浮层 OkaToast"),
+]
+
+
+def run_gate():
+    p = subprocess.run([sys.executable, GATE], capture_output=True, text=True)
+    return p.returncode, (p.stdout + p.stderr)
+
+
+def main():
+    before = hashlib.sha256(open(JS, "rb").read() + open(CSS, "rb").read()).hexdigest()
+    ok = True
+
+    # ---- 良性：不得误报 ----
+    print("=== 良性样本（不得误报）===")
+    for name, path, old, new in BENIGN:
+        d = open(path, encoding="utf-8").read()
+        if d.count(old) != 1:
+            print("  ✗ %-34s 锚点命中 %d 次（样本失效）" % (name, d.count(old)))
+            ok = False
+            continue
+        open(path, "w", encoding="utf-8", newline="").write(d.replace(old, new, 1))
+        rc, out = run_gate()
+        if rc == 0:
+            print("  ✓ %-34s 不误报" % name)
+        else:
+            print("  ✗ %-34s 误报：%s" % (name, out.strip().split("\n")[0][:70]))
+            ok = False
+        open(path, "w", encoding="utf-8", newline="").write(d.replace(new, old, 1))
+
+    # ---- 破坏：必须变红 ----
+    print()
+    print("=== 破坏样本（必须变红）===")
+    for name, path, old, new in CASES:
+        d = open(path, encoding="utf-8").read()
+        if d.count(old) != 1:
+            print("  ✗ %-34s 锚点命中 %d 次（样本失效，先修样本）"
+                  % (name, d.count(old)))
+            ok = False
+            continue
+        open(path, "w", encoding="utf-8", newline="").write(d.replace(old, new, 1))
+        rc, out = run_gate()
+        if rc != 0:
+            key = [l for l in out.split("\n") if "✗" in l]
+            print("  ✓ %-34s → %s" % (name, key[0].strip()[:56] if key else "变红"))
+        else:
+            print("  ✗ %-34s → 未被拦截！" % name)
+            ok = False
+        open(path, "w", encoding="utf-8", newline="").write(d.replace(new, old, 1))
+
+    # ---- 还原校验 ----
+    after = hashlib.sha256(open(JS, "rb").read() + open(CSS, "rb").read()).hexdigest()
+    print()
+    if after != before:
+        print("✗ 磁盘文件被改动（sha256 前后不一致）")
+        return 1
+    print("✓ 还原后复跑（字节未变：%s…）" % after[:16])
+    rc, out = run_gate()
+    print("  %s" % out.strip().split("\n")[0][:80])
+    print()
+    if not ok or rc != 0:
+        print("✗ 有样本行为不符合预期")
+        return 1
+    print("✓ 通知浮层反证完成：%d 破坏样本全部精确命中、%d 良性不误报、还原干净"
+          % (len(CASES), len(BENIGN)))
+    return 0
+
+
+if __name__ == "__main__":
+    os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    sys.exit(main())

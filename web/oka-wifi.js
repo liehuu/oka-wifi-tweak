@@ -526,7 +526,7 @@
       showResult('warning', '<strong>复制失败，请手动复制</strong> ' +
         '<input type="text" class="form-control input-sm oka-share-manual" readonly value="' +
         esc(url) + '">');
-      var box = $('#alerts .oka-share-manual')[0];
+      var box = $('#oka-toasts .oka-share-manual')[0];
       if (box) { box.focus(); box.select(); }
     }
   }
@@ -1451,18 +1451,142 @@
     $('#oka-tasks-stop').prop('disabled', !running);
   }
 
-  // 复用原页面的 #alerts，不新增常驻容器；同时只保留一条本插件的结果
+  // ---------------------------------------------------------------------
+  // v1.6.28 通知浮层 OkaToast
+  //
+  // 用户反馈：原先「出一个错误就往顶部多塞一行」，通知多了顶部堆成一
+  // 大串、把文件列表整片往下顶，而且没有一键清除的入口。
+  //
+  // 为什么不再往文档流的 #alerts 里塞：它在文档流内，每加一条都把下面
+  // 的内容往下推；它的清理由 Bootstrap 的 data-dismiss 逐个管，没有批量
+  // 入口；原页面自己的通知也混在里面，分不清谁是谁。
+  // 改成 fixed 浮层后不占文档流，并顺带做到四件原先做不到的事：
+  //   ① 限量：最多 3 条，超出挤掉最早的，不再无限堆
+  //   ② 同类去重合并：同一 key 的通知只更新内容并累计 ×N，不新增条目
+  //   ③ 自动消失：success 3s / info 4.5s / warning 6s / danger 9s，
+  //      鼠标悬停暂停计时（保证用户看得完，不会一闪就没）
+  //   ④ 一键清除：浮层标题栏右侧的 ×
+  //
+  // 原页面的 #alerts 不动 —— 那是原版自己的通知区，不归本插件管。
+  // 调用方负责转义（沿用既有的 esc()），这里不再二次转义。
+  // ---------------------------------------------------------------------
+  var OkaToast = (function () {
+    var MAX = 3;
+    var TTL = { success: 3000, info: 4500, warning: 6000, danger: 9000 };
+    var LEVELS = 'oka-toast-success oka-toast-info oka-toast-warning oka-toast-danger';
+    var items = [];
+
+    function ensureBox() {
+      if ($('#oka-toasts').length) { return; }
+      $('body').append(
+        '<div id="oka-toasts" style="display:none">' +
+          '<div class="oka-toasts-bar">' +
+            '<span class="oka-toasts-title">通知</span>' +
+            '<button type="button" class="oka-toasts-clear" ' +
+            'title="清除全部通知">&times;</button>' +
+          '</div>' +
+          '<div class="oka-toasts-list"></div>' +
+        '</div>');
+      $('#oka-toasts').on('click', '.oka-toasts-clear', function () { clear(); });
+    }
+
+    function stopTimer(it) {
+      if (it.timer) { clearTimeout(it.timer); it.timer = null; }
+    }
+
+    function armTimer(it) {
+      stopTimer(it);
+      it.timer = setTimeout(function () { remove(it); }, TTL[it.level] || 6000);
+    }
+
+    function refreshBar() {
+      $('#oka-toasts').toggle(items.length > 0);
+    }
+
+    function remove(it) {
+      stopTimer(it);
+      var i = items.indexOf(it);
+      if (i >= 0) { items.splice(i, 1); }
+      it.el.addClass('oka-toast-out');
+      // 退场动画结束后再摘 DOM；refreshBar 立即调（条数以 items 为准，
+      // 不等动画，否则限量判断会有一瞬间的偏差）。
+      setTimeout(function () { it.el.remove(); }, 200);
+      refreshBar();
+    }
+
+    function clear() {
+      var all = items.slice();
+      for (var i = 0; i < all.length; i++) { remove(all[i]); }
+      refreshBar();
+    }
+
+    function add(level, html, key) {
+      ensureBox();
+      // 同类去重：同 key 只更新，不新增
+      for (var i = 0; i < items.length; i++) {
+        if (items[i].key !== key) { continue; }
+        var it = items[i];
+        it.count += 1;
+        it.level = level;              // 级别可能升级（warning → danger）
+        it.html = html;
+        it.el.removeClass(LEVELS).addClass('oka-toast-' + level);
+        $('.oka-toast-body', it.el).html(html);
+        $('.oka-toast-count', it.el).text('×' + it.count).toggle(it.count > 1);
+        armTimer(it);
+        return;
+      }
+      // 限量：超了先挤掉最早的
+      while (items.length >= MAX) { remove(items[0]); }
+      var el = $(
+        '<div class="oka-toast oka-toast-' + level + '">' +
+          '<button type="button" class="oka-toast-close" title="关闭">&times;</button>' +
+          '<span class="oka-toast-count" style="display:none"></span>' +
+          '<div class="oka-toast-body"></div>' +
+        '</div>');
+      el.on('click', '.oka-toast-close', function () {
+        var me = null;
+        for (var j = 0; j < items.length; j++) {
+          if (items[j].el[0] === el[0]) { me = items[j]; break; }
+        }
+        if (me) { remove(me); }
+      });
+      // 悬停暂停计时：看得完才叫通知，一闪就没的那是干扰
+      el.on('mouseenter', function () {
+        for (var j = 0; j < items.length; j++) {
+          if (items[j].el[0] === el[0]) { stopTimer(items[j]); break; }
+        }
+      });
+      el.on('mouseleave', function () {
+        for (var j = 0; j < items.length; j++) {
+          if (items[j].el[0] === el[0]) { armTimer(items[j]); break; }
+        }
+      });
+      $('.oka-toast-body', el).html(html);
+      var rec = { key: key, level: level, html: html, count: 1,
+                  el: el, timer: null };
+      items.push(rec);
+      $('#oka-toasts .oka-toasts-list').prepend(el);
+      armTimer(rec);
+      refreshBar();
+    }
+
+    return {
+      add: add,
+      clear: clear,
+      // 默认 key = level + html：同一句话重复出现时合并成 ×N，
+      // 不同内容各自成条（避免把不同错误糊成一条）。
+      show: function (level, html, key) {
+        add(level, html, key || (level + '|' + html));
+      }
+    };
+  })();
+
+  // 结果条：签名不变（调用点零改动），内部改走 OkaToast 浮层
   function showResult(level, html) {
-    var box = $('#alerts');
-    if (!box.length) { return; }
-    box.find('.oka-result-alert').remove();
-    box.prepend(
-      '<div class="alert alert-' + level + ' alert-dismissable oka-result-alert">' +
-      '<button type="button" class="close" data-dismiss="alert">&times;</button>' + html + '</div>'
-    );
+    OkaToast.show(level, html);
   }
 
-  function clearResult() { $('#alerts .oka-result-alert').remove(); }
+  function clearResult() { OkaToast.clear(); }
 
   // ---------------------------------------------------------------------
   // 3. 拖放接管（全页面都是放置区，没有单独的框）
@@ -2405,11 +2529,16 @@
       bindSelection();
       renderTasks();
     } catch (e) {
+      // v1.6.28：原先是 $('.container').prepend(alert) —— 每次初始化失败都
+      // 往文档流顶部加一条、没有 close、不清空，反复失败就能堆成一串。
+      // 改走 OkaToast：不占文档流，限量 3 条，同 key 合并（这条的消息文本
+      // 固定，重复失败会累计成 ×N 而不是堆行），带一键清除。
       try {
-        $('.container').first().prepend(
-          '<div class="alert alert-warning">OkaWiFi 增强层初始化失败，原页面功能不受影响：' +
-          esc(e && e.message ? e.message : e) + '</div>'
-        );
+        if (typeof OkaToast !== 'undefined') {
+          OkaToast.show('danger',
+            '<strong>增强层初始化失败</strong> 原页面功能不受影响：' +
+            esc(e && e.message ? e.message : e), 'init-failed');
+        }
       } catch (ignored) {}
     }
   });

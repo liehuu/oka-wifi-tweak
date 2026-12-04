@@ -337,7 +337,7 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
 /* 反馈条里展示链接：等宽字体 + 允许换行。
  * 链接含 192.168.x.x:8080/download?path=... 会有四五十个字符，
  * 用 nowrap 会撑破窄屏，用 break-all 才能在任意位置断开。 */
-#alerts .oka-share-url {
+#oka-toasts .oka-share-url {
   display: inline-block;
   margin: 2px 4px;
   padding: 1px 5px;
@@ -349,7 +349,7 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
   word-break: break-all;
 }
 /* 复制失败时的手动兜底输入框：默认宽度会撑满整条，收窄一点 */
-#alerts .oka-share-manual {
+#oka-toasts .oka-share-manual {
   margin-top: 4px;
   font-family: Menlo, Consolas, monospace;
   font-size: 12px;
@@ -415,4 +415,121 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
   text-align: left;
   margin-top: 8px;
   max-width: 60%;
+}
+
+/* --- v1.6.28 通知浮层 OkaToast ---
+ * 用户反馈：原先「出一个错误就往文档流里多塞一行」，通知多了顶部堆成
+ * 一大串、把文件列表整片往下顶，且没有一键清除入口。
+ *
+ * 三条设计要点：
+ *   ① fixed + 右上角：不占文档流，不会把页面内容顶下去。
+ *      pointer-events:none 给容器、auto 给条目 —— 容器区域不挡页面
+ *      操作，只有真的通知条本身可点（悬停暂停、点 × 关闭）。
+ *   ② 限量由 JS 保证（最多 3 条），这里只管单条外观与进出动画。
+ *   ③ 空容器 display:none（JS 按条数 toggle），不留下常驻标题栏。
+ */
+#oka-toasts {
+  position: fixed;
+  top: 12px;
+  right: 12px;
+  z-index: 100001;                 /* 高于 .oka-drag-overlay 的 100000 */
+  width: 340px;
+  max-width: calc(100vw - 24px);
+  font-size: 13px;
+  pointer-events: none;
+}
+#oka-toasts .oka-toasts-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 2px 6px;
+  padding: 3px 6px 3px 10px;
+  background: rgba(38, 62, 84, .92);
+  color: #fff;
+  border-radius: 3px;
+  font-size: 12px;
+  pointer-events: auto;
+}
+#oka-toasts .oka-toasts-title { letter-spacing: .5px; }
+#oka-toasts .oka-toasts-clear {
+  background: none;
+  border: 0;
+  color: #fff;
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 5px;
+  cursor: pointer;
+  border-radius: 3px;
+}
+#oka-toasts .oka-toasts-clear:hover { background: rgba(255, 255, 255, .22); }
+#oka-toasts .oka-toasts-list { pointer-events: none; }
+
+.oka-toast {
+  position: relative;
+  pointer-events: auto;
+  margin-bottom: 8px;
+  padding: 8px 28px 8px 10px;
+  background: #fff;
+  border: 1px solid #d3e4f4;
+  border-left: 4px solid #2f7fbf;
+  border-radius: 4px;
+  box-shadow: 0 4px 16px rgba(20, 45, 70, .16);
+  word-break: break-word;
+  animation: oka-toast-in .18s ease-out;
+}
+.oka-toast.oka-toast-out {
+  animation: oka-toast-out .18s ease-in forwards;
+}
+/* 左边框分色：沿用项目既有的 success/warning/danger 语义色 */
+.oka-toast-success { border-left-color: #3c9455; }
+.oka-toast-info    { border-left-color: #2f7fbf; }
+.oka-toast-warning { border-left-color: #c08a2e; }
+.oka-toast-danger  { border-left-color: #a94442; }
+
+.oka-toast-body { line-height: 1.5; }
+.oka-toast-body strong { font-weight: 600; }
+/* 同 key 重复出现的计数（「同类去重合并」的可见标识） */
+.oka-toast-count {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 0 5px;
+  background: #eef2f5;
+  border-radius: 8px;
+  color: #4a5b6b;
+  font-size: 11px;
+  line-height: 16px;
+  vertical-align: 1px;
+}
+.oka-toast-close {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  background: none;
+  border: 0;
+  color: #93a3b1;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 4px;
+  cursor: pointer;
+  border-radius: 3px;
+}
+.oka-toast-close:hover { color: #33465a; background: #eef2f5; }
+
+@keyframes oka-toast-in {
+  from { opacity: 0; transform: translateX(16px); }
+  to   { opacity: 1; transform: none; }
+}
+@keyframes oka-toast-out {
+  from { opacity: 1; transform: none; }
+  to   { opacity: 0; transform: translateX(16px); }
+}
+/* 窄屏：浮层改成通栏顶部，避免 340px 把内容区挤没 */
+@media (max-width: 560px) {
+  #oka-toasts {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-width: none;
+  }
 }

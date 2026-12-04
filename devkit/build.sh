@@ -382,6 +382,22 @@ for sym in "qBatchDrop" "gQDeclinedPath" "gQBatchDrop"; do
 done
 echo "✓ v1.6.22 dylib 指纹：qBatchDrop / gQDeclinedPath / gQBatchDrop 在"
 
+# ---------- 4-0l) v1.6.28 通知浮层闸门 + 反证 ----------
+# 用户反馈：「出一个错误就在顶部多一行，通知多了顶部堆成一大串、
+#   把文件列表往下顶，还没有一键清除的入口。」
+# 修法：通知从文档流（原页面 #alerts）改成 fixed 浮层 OkaToast，
+#   顺带做到限量 3 条 / 同类去重合并（×N 计数）/ 自动消失（悬停暂停）/ 一键清除。
+# 这四条每一条都曾在原实现里缺失，且都是「用户看得见但代码里不容易
+# 发现被改坏」的性质 —— 所以逐条做判据并对每条配破坏样本。
+if ! python3 "$ROOT/devkit/check-notify.py"; then
+  echo "✗ v1.6.28 通知浮层闸门未通过（fixed/限量/去重/自动消失/清除/showResult 切换）"
+  exit 1
+fi
+if ! python3 "$ROOT/devkit/selftest-notify.py"; then
+  echo "✗ v1.6.28 通知浮层反证未过"
+  exit 1
+fi
+
 # ---------- 4-0k) 声明顺序守卫（v1.6.24 首轮 CI 栽在这） ----------
 # v1.6.24 首轮 CI 三 job 全红在 Build，根因是本机没有 clang 看不出的顺序错：
 #   gEnableNoZipRename 声明写在文件第 3684 行，LoadPrefs（第 421 行）就在用它。

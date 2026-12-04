@@ -267,7 +267,7 @@
 //     修：两个出口都清（取消 → 立刻清；确认 → my_mzMain 返回后清，保留）。
 //     OkaCleanupZipLinks 幂等，两条路都调安全。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.27"
+#define OKA_BUILD_TAG @"v1.6.28"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
