@@ -63,11 +63,12 @@ def strip_comments(s):
 
 def main():
     raw = open(P, encoding="utf-8").read()
+    css = open("web/oka-wifi.css", encoding="utf-8").read()
+    css_stripped = strip_comments(css)
     code = strip_comments(raw)
     fails = []
 
     # N1 浮层必须 fixed：否则又变回文档流，会把页面内容顶下去
-    css = open("web/oka-wifi.css", encoding="utf-8").read()
     m = re.search(r"#oka-toasts\s*\{([^}]*)\}", css)
     if not m:
         fails.append("N1 css: 找不到 #oka-toasts 规则")
@@ -137,6 +138,17 @@ def main():
         if "oka-toasts-list" not in t:
             fails.append("N7 js: 有 prepend( 不在 toast 列表上（往文档流塞）：%s" % t[:70])
             break
+
+    # N9 死规则不得复活
+    #    v1.6.28 装机验证产物时发现的：CSS 里还留着 .oka-result-alert 规则，
+    #    而 JS 早已不创建这个 class —— 死样式留着会在以后改动时误导人
+    #    （让人以为结果条还在文档流里）。剥注释后不得再出现。
+    # ★ 必须用剥注释后的 css_stripped：注释里提到这个 class 是合法的
+    #   （写改动说明要提它），拿未剥的原文查就是假 FAIL —— 这类错
+    #   build.sh 的 window.location 判据也踩过。
+    if "oka-result-alert" in css_stripped:
+        fails.append("N9 css: 出现死规则 .oka-result-alert —— 结果条已改走浮层，"
+                     "这个 class 没有任何 JS 再创建")
 
     # N8 空容器不能占版面
     if "toggle(items.length > 0)" not in code:

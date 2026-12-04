@@ -163,9 +163,9 @@
 .oka-task-fail .oka-task-name, .oka-task-skip .oka-task-name { color: #a94442; }
 .oka-progress { height: 6px; margin: 5px 0 0; background: #eef2f5; border-radius: 3px; box-shadow: none; }
 .oka-progress .progress-bar { background-color: #2f7fbf; border-radius: 3px; transition: width .12s linear; }
-/* 结果条插在原页面 #alerts 里，沿用 Bootstrap 的 alert 外观 */
-.oka-result-alert { margin-top: 14px; margin-bottom: 0; }
-
+/* v1.6.28：原 .oka-result-alert 规则已删 —— 结果条改走 OkaToast 浮层后，
+   没有任何 JS 再创建这个 class，留着就是死规则（死样式会在以后改动时误导人，
+   让人以为结果条还在文档流里）。 */
 /* --- 原版 #move-modal 内的增强区（不新增第二个弹窗） --- */
 .oka-move-section { margin-top: 14px; margin-bottom: 14px; }
 .oka-move-section > label { display: block; font-size: 13px; margin-bottom: 6px; color: #34495e; }

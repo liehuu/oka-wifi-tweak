@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 JS = "web/oka-wifi.js"
+BS = chr(92)
 CSS = "web/oka-wifi.css"
 GATE = "devkit/check-notify.py"
 
@@ -60,6 +61,10 @@ CASES = [
     ("N7 初始化失败改回 prepend alert", JS,
      "          OkaToast.show('danger',",
      "          $('.container').first().prepend(\n            '<div class=\"alert alert-warning\">初始化失败</div>');\n          OkaToast.show('danger',"),
+
+    ("N9 死规则复活", CSS,
+     '   让人以为结果条还在文档流里）。 */',
+     '   让人以为结果条还在文档流里）。 */\n.oka-result-alert { margin-top: 14px; margin-bottom: 0; }'),
 
     ("N8 空容器常驻", JS,
      "      $('#oka-toasts').toggle(items.length > 0);",
