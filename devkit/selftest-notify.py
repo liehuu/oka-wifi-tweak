@@ -108,6 +108,11 @@ CASES = [
      '    /* 不唤出 */\n    retryFailed();' ),
 
     # ---- N14 v1.6.33 ----
+    # ---- N14b v1.6.34 批次开始的写点 ----
+    ("N14b 批次开始又强制折叠", JS,
+     '    setTasksExpanded(tasksExpanded);',
+     '    setTasksExpanded(false);'),
+
     ("N14 任务明细默认改回折叠", JS,
      '  var tasksExpanded = true;',
      '  var tasksExpanded = false;'),

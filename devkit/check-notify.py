@@ -269,9 +269,19 @@ def main():
                      "不会进历史")
     # ---- N14 v1.6.33 三项用户反馈 ----
     # ① 上传任务卡片默认展开（装机反馈截图：默认折叠，要求默认展开）
+    # ★ 必须同时查定义处和**所有写点**：v1.6.33 只改了定义处就宣布交付，
+    #   而批次开始时还有 setTasksExpanded(false) 把它覆盖掉，用户装机后
+    #   看到的仍是折叠。「改默认值」要清点所有覆盖它的写点。
     if "var tasksExpanded = true;" not in code:
-        fails.append("N14 js: tasksExpanded 不是 true —— 上传任务明细默认还是折叠的，"
-                     "用户装机反馈明确要求默认展开")
+        fails.append("N14 js: tasksExpanded 定义不是 true —— 上传任务明细默认折叠")
+    # 批次开始那行不许再写死 false
+    import re as _re
+    for _m in _re.finditer(r"setTasksExpanded\((true|false|tasksExpanded)\)", code):
+        if _m.group(1) == "false":
+            _ctx = code[max(0, _m.start()-200):_m.start()]
+            if "batch" in _ctx or "running = true" in _ctx:
+                fails.append("N14 js: 上传批次开始时又写死 setTasksExpanded(false) —— "
+                             "定义处的 true 会被它覆盖，用户还是看到折叠")
     # ② 通知历史不要有未读小红点（用户明确：不需要）
     #    N12 里「必须有徽标 / 必须清零」那两条判据已随之删除 —— 它们与这条
     #    直接矛盾，留着会自己打自己。

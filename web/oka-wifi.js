@@ -2076,7 +2076,11 @@
     cancelled = false;
     running = true;
     tasksVisible(true);
-    setTasksExpanded(false);   // 每一批开始都回到折叠，需要明细再点开
+    // v1.6.34：默认展开。原先这里写死 false（每一批开始都回到折叠），
+    //   用户装机反馈截图显示仍要手点「展开」—— v1.6.33 只改了定义处的
+    //   初始变量，这个写点还在，等于没改。
+    //   用户仍然可以随时点「收起」，那走 toggle，不归这里管。
+    setTasksExpanded(tasksExpanded);
     showResult('info', '<strong>开始上传</strong> 目录 ' + collected.dirs.length +
       ' 个 · 文件 ' + collected.files.length + ' 个 → ' + esc(batch.base));
     renderTasks();
@@ -2963,7 +2967,6 @@
       $('#oka-tasks-toggle').on('click', function () {
         setTasksExpanded(!tasksExpanded);
       });
-      setTasksExpanded(false);
 
       $('#oka-tasks-clear').on('click', function () {
         if (running) { return; }
