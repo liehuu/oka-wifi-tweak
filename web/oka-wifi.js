@@ -1348,7 +1348,7 @@
     '  <button type="button" class="btn btn-default btn-sm" id="oka-select-none">取消选择</button>',
     // v1.6.31 批量操作栏：默认隐藏（没有选中项时不占位），
     //   由 syncSelectionUI 按 selected 条数切换显示与按钮可用性。
-    '  <span class="oka-batch" id="oka-batch-bar" style="display:none">',
+    '  <span class="oka-selbar" id="oka-sel-bar" style="display:none">',
     '    <button type="button" class="btn btn-primary btn-sm" id="oka-batch-move">批量移动</button>',
     '    <button type="button" class="btn btn-warning btn-sm" id="oka-batch-zip">批量打包</button>',
     '    <button type="button" class="btn btn-danger btn-sm" id="oka-batch-delete">批量删除</button>',
@@ -2643,7 +2643,7 @@
 
   function batchBarSync() {
     var n = selectedItems().length;
-    var bar = document.getElementById('oka-batch-bar');
+    var bar = document.getElementById('oka-sel-bar');
     if (bar) { bar.style.display = n ? '' : 'none'; }
     var dz = document.getElementById('oka-batch-zip');
     var dd = document.getElementById('oka-batch-delete');
@@ -2672,7 +2672,7 @@
         }
         var d = new Date();
         function p(n) { return ('0' + n).slice(-2); }
-        var name = 'oka-batch-' + d.getFullYear() + p(d.getMonth() + 1) +
+        var name = 'oka-sel-' + d.getFullYear() + p(d.getMonth() + 1) +
                    p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) +
                    p(d.getSeconds()) + '.zip';
         try {

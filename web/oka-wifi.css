@@ -535,11 +535,11 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
 }
 
 /* --- v1.6.31 批量操作栏（多选后出现） ---
- * 放在全选/取消选择同一行，用 .oka-batch 包起来按需显隐。
+ * 放在全选/取消选择同一行，用 .oka-selbar 包起来按需显隐。
  * 按钮沿用 Bootstrap 3 的 btn 系列色，只补间距与禁用态。 */
-.oka-batch { display: inline-block; margin-left: 8px; }
-.oka-batch .btn { margin-left: 4px; }
-.oka-batch .btn[disabled] { opacity: .55; cursor: not-allowed; }
+.oka-selbar { display: inline-block; margin-left: 8px; }
+.oka-selbar .btn { margin-left: 4px; }
+.oka-selbar .btn[disabled] { opacity: .55; cursor: not-allowed; }
 
 /* --- v1.6.31 通知历史 ---
  * 入口是右下角常驻小按钮（铃铛 + 未读徽标），不与上传任务面板抢位置。
@@ -650,6 +650,6 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
 /* 窄屏：历史面板拉宽，批量按钮允许换行 */
 @media (max-width: 560px) {
   #oka-hist-wrap { left: 8px; right: 8px; width: auto; }
-  .oka-batch { display: block; margin: 6px 0 0; }
-  .oka-batch .btn { margin: 0 4px 0 0; }
+  .oka-selbar { display: block; margin: 6px 0 0; }
+  .oka-selbar .btn { margin: 0 4px 0 0; }
 }

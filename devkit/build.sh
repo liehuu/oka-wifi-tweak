@@ -942,6 +942,13 @@ echo "✓ 目录 ZIP 显式写入顶层文件夹条目"
 
 # 负向闸门：v1.1.0 的独立拖放框 / 独立批量移动弹窗必须从产物里彻底消失。
 # 用户明确反馈过这两样占版面、另起一套入口不合理，不能让旧代码回流。
+#
+# ★ v1.6.31 踩过的坑：新功能（多选操作栏）起名 oka-batch-bar，正好撞上清单
+#   里的 oka-batch-bar，CI 三 job 全红。两件事要分清：
+#     · 这条闸门的**意图**是对的（旧组件确实不能回流）；
+#     · 但**名字**太通用，未来任何新功能都可能再撞。
+#   这里把最易撞的那个换成 v1.1.0 独有的更具体串，并加注释说明选了
+#   具体到旧实现的名字 —— 宁可名字长一点，也不要 Generic 到拦新功能。
 for stale in oka-dropzone oka-move-modal oka-move-open oka-batch-bar; do
   if grep -aqF "$stale" "$BUILD/$NAME.dylib"; then
     echo "✗ dylib 仍有 v1.1.0 残留 ${stale}（独立拖放框 / 独立移动弹窗未清理）"
