@@ -430,6 +430,34 @@ def run(code):
             "block 分支没有 gZipRenameBlocked 计数：装机时分不清"
             "「没触发」与「触发了但拦不住」。")
 
+    # ---- S9f v1.6.30 两处状态必须同口径 ----
+    # 用户反馈「App 胶囊与 WiFi 传输页状态有时候不一致」。
+    # 根因：胶囊走 OkaXferDisplayState()（带 25s latch + H1/H2/H3 滞回），
+    #   /oka-xfer 的 state 走 OkaXferStateNow(NO)（裸瞬时值）。keep-alive
+    #   空档那一秒 n==0，胶囊显示已连接、网页显示等待中。
+    # 判据：/oka-xfer 的 state 必须取显示口径，不能取权威口径。
+    #   （不能反过来把胶囊改成权威口径：OkaXferToggle 的开关决策要
+    #     「现在到底开没开」，带 latch 会让用户以为开着、点下去却失败。）
+    if not re.search(r'OkaXferStateForDisplay\(\)\s*\]\s*forKey:@"state"', code):
+        bad(K_SYS_BATCH,
+            "v1.6.30 /oka-xfer 的 state 没有取 OkaXferStateForDisplay()："
+            "两处状态口径又分开了，App 胶囊与 WiFi 传输页会再次不一致"
+            "（胶囊带滞回、网页裸瞬时值）。")
+    # 只读口径必须真的只读：函数体内不得出现 gXferConnSeenAt = 的写入。
+    #   否则网页轮询（高频）会不断刷新 latch，等于让网页决定 App 侧账本。
+    _fb = _fn(code, "static NSInteger OkaXferStateForDisplay(")
+    if _fb is None:
+        bad(K_SYS_BATCH, "v1.6.30 找不到 OkaXferStateForDisplay 定义")
+    elif re.search(r"gXferConnSeenAt\s*=", _fb):
+        bad(K_SYS_BATCH,
+            "v1.6.30 OkaXferStateForDisplay() 里写了 gXferConnSeenAt："
+            "/oka-xfer 被网页轮询高频调用，让它写 latch 等于让网页轮询决定"
+            "App 侧的滞回账本，两份职责缠在一起。")
+    if not re.search(r'OkaXferStateNow\(NO\)\s*\]\s*forKey:@"authState"', code):
+        bad(K_SYS_BATCH,
+            "v1.6.30 缺 authState 对照字段：下次再反馈「状态不一致」，"
+            "分不清是口径差还是宿主真的在抖，又得从头查。")
+
     # ---- S10 start 自证「直接 start 绕过队列」 ----
     st = _fn_body(code, "static void my_mzStart(")
     if st is None:
@@ -458,6 +486,28 @@ def run(code):
                            "ARC 下 requires a bridged cast（v1.6.18 首轮 CI 全红）。")
 
     return fails, notes
+
+
+def _fn(src, header):
+    """取 header 起始的函数体（到与之配对的 } 为止）。找不到返回 None。"""
+    i = src.find(header)
+    if i < 0:
+        return None
+    j = src.find('{', i)
+    if j < 0:
+        return None
+    depth = 0
+    k = j
+    n = len(src)
+    while k < n:
+        if src[k] == '{':
+            depth += 1
+        elif src[k] == '}':
+            depth -= 1
+            if depth == 0:
+                return src[i:k + 1]
+        k += 1
+    return None
 
 
 def main():

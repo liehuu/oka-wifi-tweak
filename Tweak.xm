@@ -266,8 +266,18 @@
 //     无关；收尾却只做了解压那一条路。取消是最高频路径，漏它 = 白做。
 //     修：两个出口都清（取消 → 立刻清；确认 → my_mzMain 返回后清，保留）。
 //     OkaCleanupZipLinks 幂等，两条路都调安全。
+//   v1.6.30：修「App 胶囊与 WiFi 传输页状态有时候不一致」。
+//     根因是我 v1.6.15 自己引入的口径分裂：胶囊走 OkaXferDisplayState()
+//     （带 25s latch + H1/H2/H3 滞回），/oka-xfer 的 state 走
+//     OkaXferStateNow(NO)（裸瞬时值）。keep-alive 空档那一秒 n==0，
+//     胶囊显示已连接、网页显示等待中 —— 用户说的「有时候」就是空档采样。
+//     修法：新增只读的 OkaXferStateForDisplay() 给 /oka-xfer 用（复用
+//     滞回逻辑但不写 latch —— 网页轮询高频，让它写就等于让网页决定 App
+//     侧账本）。不能反过来把胶囊改成权威口径：OkaXferToggle 的开关决策
+//     要「现在到底开没开」，带 latch 会让用户以为开着、点下去却启动失败。
+//     新增 authState / latchLeft 两个字段，下次再反馈不一致能直接定性。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.29"
+#define OKA_BUILD_TAG @"v1.6.30"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -2533,6 +2543,32 @@ static NSInteger OkaXferDisplayState(void) {
     return OkaXferConnState(n, YES);
 }
 
+// ★ v1.6.30：给 /oka-xfer 用的只读显示口径。
+//   用户反馈「App 胶囊与 WiFi 传输页状态有时候不一致」，根因是两处读了
+//   不同口径：胶囊走 OkaXferDisplayState()（带滞回），网页走
+//   OkaXferStateNow(NO)（裸瞬时值）。keep-alive 空档那一秒 n==0，
+//   胶囊凭 latch 显示已连接、网页显示等待中 —— 那个「有时候」就是它。
+//   为什么不直接让网页也用 OkaXferDisplayState：那个函数会**写** latch，
+//   而 /oka-xfer 会被网页轮询高频调用，让它写就等于让网页轮询决定
+//   App 侧的滞回账本，两份职责缠在一起。这里复用滞回逻辑但只读。
+//   也不能反过来把胶囊改成权威口径：OkaXferToggle 的开关决策要
+//   「现在到底开没开」，带 latch 会让用户以为开着、点下去却启动失败。
+static NSInteger OkaXferStateForDisplay(void) {
+    if (!gServerRunning || gServerPort == 0) {
+        return gXferEverOn ? OkaXferStateStopped : OkaXferStateOff;
+    }
+    return OkaXferConnState(OkaXferActiveConnections(), YES);
+}
+
+// latch 剩余秒数（只读）。>0 说明此刻屏上的「已连接」是滞回给的，
+//   不是此刻真有连接 —— 这是判断「口径差」与「宿主真的抖动」的分水岭。
+static NSTimeInterval OkaXferLatchLeft(void) {
+    if (gXferConnSeenAt <= 0.0) { return 0.0; }
+    NSTimeInterval left = kOkaXferConnGrace
+        - ([NSDate timeIntervalSinceReferenceDate] - gXferConnSeenAt);
+    return left > 0.0 ? left : 0.0;
+}
+
 // 当前页面上挂着的胶囊（弱引用：页面随时可能被释放）。
 static __weak OkaXferBarControl *gXferControl = nil;
 // 关停时用：最近一次找到的传输页（转弱引用，别把页面钉住）。
@@ -4291,7 +4327,13 @@ static id OkaXferDiagResponse(void) {
     [d setObject:[NSNumber numberWithBool:(ctl != nil)] forKey:@"ctlAlive"];
     [d setObject:[NSNumber numberWithBool:(ctl.superview != nil)] forKey:@"ctlInWindow"];
     [d setObject:(page ? NSStringFromClass([page class]) : @"(nil)") forKey:@"page"];
-    [d setObject:[NSNumber numberWithInteger:OkaXferStateNow(NO)] forKey:@"state"];
+    // v1.6.30：state 改走只读显示口径，与胶囊一致（原先是权威口径
+    //   OkaXferStateNow(NO)，不带滞回 —— 这就是两处状态不一致的根因）。
+    [d setObject:[NSNumber numberWithInteger:OkaXferStateForDisplay()] forKey:@"state"];
+    // 权威口径 + latch 余量：下次再反馈「状态不一致」，这两个字段负责把
+    //   「口径差」与「宿主真的在抖」分开，不用从头查。
+    [d setObject:[NSNumber numberWithInteger:OkaXferStateNow(NO)] forKey:@"authState"];
+    [d setObject:[NSNumber numberWithDouble:OkaXferLatchLeft()] forKey:@"latchLeft"];
     [d setObject:[NSNumber numberWithBool:gServerRunning] forKey:@"serverRunning"];
     [d setObject:[NSNumber numberWithInteger:gServerPort] forKey:@"port"];
 

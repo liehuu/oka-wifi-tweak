@@ -252,6 +252,26 @@ INJECTIONS = [
      "        dispatch_sync(OkaSyncQueue(), ^{ gZipRenameBlocked++; });",
      "        /* 不计数 */"),
 
+    # ---- S9f v1.6.30 同口径 ----
+    # 把网页侧改回权威口径 → 两处状态再次分裂
+    ("网页 state 退回权威口径（两处不一致）", SYS.K_SYS_BATCH,
+     '    [d setObject:[NSNumber numberWithInteger:OkaXferStateForDisplay()] forKey:@"state"];',
+     '    [d setObject:[NSNumber numberWithInteger:OkaXferStateNow(NO)] forKey:@"state"];'),
+    # 只读口径被改成会写 latch 的版本 → 网页轮询接管 App 侧账本
+    ("显示口径改成会写 latch", SYS.K_SYS_BATCH,
+     "    return OkaXferConnState(OkaXferActiveConnections(), YES);\n"
+     "}\n\n"
+     "// latch 剩余秒数（只读）",
+     "    NSInteger _n = OkaXferActiveConnections();\n"
+     "    if (_n > 0) gXferConnSeenAt = [NSDate timeIntervalSinceReferenceDate];\n"
+     "    return OkaXferConnState(_n, YES);\n"
+     "}\n\n"
+     "// latch 剩余秒数（只读）"),
+    # 去掉 authState 对照字段
+    ("去掉 authState 对照字段", SYS.K_SYS_BATCH,
+     '    [d setObject:[NSNumber numberWithInteger:OkaXferStateNow(NO)] forKey:@"authState"];',
+     '    /* 无对照字段 */'),
+
     # ---- S10 start 旁路自证 ----
     ("my_mzStart 去掉 startUnconfirmed 自证", SYS.K_SYS_STARTSELF,
      "            if (gQAddSeen == 0) gQStartUnconfirmed++;",
