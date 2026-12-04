@@ -533,3 +533,123 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
     max-width: none;
   }
 }
+
+/* --- v1.6.31 批量操作栏（多选后出现） ---
+ * 放在全选/取消选择同一行，用 .oka-batch 包起来按需显隐。
+ * 按钮沿用 Bootstrap 3 的 btn 系列色，只补间距与禁用态。 */
+.oka-batch { display: inline-block; margin-left: 8px; }
+.oka-batch .btn { margin-left: 4px; }
+.oka-batch .btn[disabled] { opacity: .55; cursor: not-allowed; }
+
+/* --- v1.6.31 通知历史 ---
+ * 入口是右下角常驻小按钮（铃铛 + 未读徽标），不与上传任务面板抢位置。
+ * 面板 fixed 右侧，宽度比 toast 略宽（要放时间戳 + 计数 + 正文）。 */
+#oka-hist-btn {
+  position: fixed;
+  right: 14px;
+  bottom: 14px;
+  z-index: 100002;                 /* 高于 toast 的 100001 */
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid #d3e4f4;
+  border-radius: 50%;
+  background: #fff;
+  color: #4a6a88;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 3px 12px rgba(20, 45, 70, .16);
+}
+#oka-hist-btn:hover { background: #f4f8fc; color: #23486e; }
+#oka-hist-btn .oka-hist-icon { display: block; line-height: 36px; }
+#oka-hist-btn .oka-hist-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #c0392b;
+  color: #fff;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
+#oka-hist-wrap {
+  position: fixed;
+  right: 14px;
+  bottom: 60px;
+  z-index: 100002;
+  width: 380px;
+  max-width: calc(100vw - 28px);
+  max-height: 62vh;
+  background: #fff;
+  border: 1px solid #d3e4f4;
+  border-radius: 6px;
+  box-shadow: 0 8px 28px rgba(20, 45, 70, .2);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+#oka-hist-wrap .oka-hist-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 8px 7px 12px;
+  background: #f4f8fc;
+  border-bottom: 1px solid #e3e8ec;
+}
+#oka-hist-wrap .oka-hist-title { font-weight: 600; color: #2c4a66; }
+#oka-hist-wrap .oka-hist-acts button {
+  background: none;
+  border: 0;
+  color: #5a7590;
+  font-size: 12px;
+  padding: 2px 6px;
+  cursor: pointer;
+  border-radius: 3px;
+}
+#oka-hist-wrap .oka-hist-acts button:hover { background: #e6eef7; color: #23486e; }
+#oka-hist-wrap .oka-hist-close { font-size: 15px; line-height: 1; }
+#oka-hist-wrap .oka-hist-list { overflow-y: auto; padding: 4px 0; }
+#oka-hist-wrap .oka-hist-empty { padding: 18px 0; text-align: center; color: #93a3b1; }
+#oka-hist-wrap .oka-hist-item {
+  padding: 6px 10px;
+  border-bottom: 1px solid #f0f3f6;
+  line-height: 1.5;
+  word-break: break-word;
+}
+#oka-hist-wrap .oka-hist-item:last-child { border-bottom: 0; }
+#oka-hist-wrap .oka-hist-item:hover { background: #fafcfe; }
+#oka-hist-wrap .oka-hist-time {
+  display: inline-block;
+  margin-right: 6px;
+  color: #93a3b1;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+#oka-hist-wrap .oka-hist-count {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 5px;
+  background: #eef2f5;
+  border-radius: 8px;
+  color: #4a5b6b;
+  font-size: 11px;
+  line-height: 16px;
+}
+/* 左边框分色，与浮层一致 */
+#oka-hist-wrap .oka-hist-success { border-left: 3px solid #3c9455; }
+#oka-hist-wrap .oka-hist-info    { border-left: 3px solid #2f7fbf; }
+#oka-hist-wrap .oka-hist-warning { border-left: 3px solid #c08a2e; }
+#oka-hist-wrap .oka-hist-danger  { border-left: 3px solid #a94442; }
+
+/* 窄屏：历史面板拉宽，批量按钮允许换行 */
+@media (max-width: 560px) {
+  #oka-hist-wrap { left: 8px; right: 8px; width: auto; }
+  .oka-batch { display: block; margin: 6px 0 0; }
+  .oka-batch .btn { margin: 0 4px 0 0; }
+}

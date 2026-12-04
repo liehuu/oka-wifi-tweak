@@ -53,8 +53,8 @@ CASES = [
      "    $('#alerts').prepend('<div>' + html + '</div>');\n  }\n\n  function clearResult()"),
 
     ("N7 初始化失败改回 prepend alert", JS,
-     "          OkaToast.show('danger',",
-     "          $('.container').first().prepend(\n            '<div class=\"alert alert-warning\">初始化失败</div>');\n          OkaToast.show('danger',"),
+     "            '<strong>增强层初始化失败</strong> 原页面功能不受影响：' +",
+     "            $('.container').first().prepend(\n            '<div class=\"alert alert-warning\">初始化失败</div>');\n            '<strong>增强层初始化失败</strong> 原页面功能不受影响：' +"),
 
     ("N9 死规则复活", CSS,
      '   让人以为结果条还在文档流里）。 */',
@@ -77,6 +77,27 @@ CASES = [
     ("N10 不启动接管", JS,
      "if (typeof OkaToast !== 'undefined') { OkaToast.watchHostAlerts(); }",
      '/* 不启动接管 */'),
+
+    # ---- N11 批量操作 ----
+    ("N11 删掉批量删除按钮", JS,
+     '    \'    <button type="button" class="btn btn-danger btn-sm" id="oka-batch-delete">批量删除</button>\',',
+     '    \'    <button type="button" class="btn btn-danger btn-sm" id="oka-batch-del-x">批量删除</button>\','),
+    ("N11 批量删除去掉二次确认", JS,
+     "window.confirm(", "window._nope("),
+    ("N11 批量删除去掉失败汇总", JS,
+     "        fail++; failures.push(it.name + '：' + (err && err.message ? err.message : err));",
+     "        fail++; /* 不汇总 */ it.name + '：' + (err && err.message ? err.message : err));"),
+
+    # ---- N12 通知历史 ----
+    ("N12 删掉 pushHist", JS,
+     "    function pushHist(level, html, count) {", "    function pushHistX(level, html, count) {"),
+    ("N12 历史去掉环形上限", JS,
+     "      while (history.length > HIST_MAX) { history.pop(); }",
+     "      /* 无上限 */"),
+    ("N12 bump 里不记历史", JS,
+     "      pushHist(level, html, it.count);", "      /* 不记 */"),
+    ("N12 打开面板不清零未读", JS,
+     "      gHistUnread = 0;          // 打开即视为已读", "      /* 不清零 */"),
 
     ("N8 空容器常驻", JS,
      "      $('#oka-toasts').toggle(items.length > 0);",

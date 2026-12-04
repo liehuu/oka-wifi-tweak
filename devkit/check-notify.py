@@ -219,6 +219,64 @@ def main():
         fails.append("N10 js: adopt() 里没有撤掉原 close 按钮 - 两套关闭机制并存，"
                      "items 计数和界面对不上，限量失准")
 
+    # ---- N11 v1.6.31 批量操作 ----
+    # 用户要求：多选文件/文件夹后出现「批量移动 / 批量删除 / 批量打包下载」按钮。
+    # 查**按钮定义**那一行（id= 前缀 + 引号边界）：只查全局字样时，
+    # 改了 HTML 的 id 而事件绑定/CSS 里还在，判据恒真。
+    for _bid in ("oka-batch-move", "oka-batch-zip", "oka-batch-delete"):
+        if not re.search(r"id" + BS + '="' + _bid + '"', code):
+            fails.append("N11 js: 缺批量按钮定义 %s —— 多选后没有批量入口" % _bid)
+    # 批量栏必须按选中数显隐
+    if "batchBarSync" not in code:
+        fails.append("N11 js: 缺 batchBarSync —— 批量栏不会随选中数显隐，"
+                     "要么常驻占位，要么选中了也不出来")
+    # 二次确认与失败汇总都在 batchDelete() 里 —— 按函数体查。
+    # window.confirm 全局可能还有别处（虽然现在没有）；failures.push 在
+    # batchDelete 与 doMove 各一份，全局查分不清是哪份被删。
+    _bd = _fn(code, "function batchDelete(")
+    if _bd is None:
+        fails.append("N11 js: 找不到 batchDelete() 函数体")
+    else:
+        if "window.confirm(" not in _bd:
+            fails.append("N11 js: 批量删除没有二次确认 —— 删除不可逆，"
+                         "误触一次就全没了")
+        if "failures.push" not in _bd:
+            fails.append("N11 js: 批量删除没有失败汇总 —— 用户只知道'有失败'，"
+                         "不知道是哪几条、为什么")
+
+    # ---- N12 v1.6.31 通知历史 ----
+    # 用户要求：浮层消失后仍能回看曾经的通知。
+    if "pushHist" not in code:
+        fails.append("N12 js: 缺 pushHist —— 历史缓冲没实现，浮层清掉就查不到")
+    # 环形缓冲必须有上限（长跑后内存无界增长）
+    _ph = _fn(code, "function pushHist(")
+    if _ph is None:
+        fails.append("N12 js: 找不到 pushHist() 函数体")
+    elif "HIST_MAX" not in _ph or "history.pop()" not in _ph:
+        fails.append("N12 js: 历史没有环形上限 —— 长跑的页面内存会无界增长")
+    # bump 那条路也要记：否则 ×N 的通知在历史里只有 1 条 count=1
+    _bm = _fn(code, "function bump(")
+    if _bm is None or "pushHist" not in _bm:
+        fails.append("N12 js: bump() 里没记历史 —— 同一条通知合并成 ×N 后，"
+                     "历史里查不到那次重复，回看数字对不上")
+    # 新条那条路也要记
+    _ad = _fn(code, "function add(")
+    if _ad is None or "pushHist" not in _ad:
+        fails.append("N12 js: add() 里没记历史 —— 新产生的通知不会进历史")
+    _ap = _fn(code, "function adopt(")
+    if _ap is not None and "pushHist" not in _ap:
+        fails.append("N12 js: adopt() 里没记历史 —— 接管过来的原页面通知"
+                     "不会进历史")
+    # 未读徽标 + 打开即已读
+    if "oka-hist-badge" not in code:
+        fails.append("N12 js: 缺未读徽标 —— 用户不知道有历史可看")
+    _th = _fn(code, "function toggleHist(")
+    if _th is None:
+        fails.append("N12 js: 找不到 toggleHist() 函数体")
+    elif "gHistUnread = 0" not in _th:
+        fails.append("N12 js: 打开历史面板没有清零未读 —— 徽标数字只涨不消，"
+                     "很快就失去提示意义")
+
     # N8 空容器不能占版面
     if "toggle(items.length > 0)" not in code:
         fails.append("N8 js: 空容器没有按条数隐藏 —— 顶部会留一条常驻标题栏")

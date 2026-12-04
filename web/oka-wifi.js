@@ -1346,8 +1346,39 @@
     '<span class="oka-list-tools">',
     '  <button type="button" class="btn btn-default btn-sm" id="oka-select-all">全选</button>',
     '  <button type="button" class="btn btn-default btn-sm" id="oka-select-none">取消选择</button>',
+    // v1.6.31 批量操作栏：默认隐藏（没有选中项时不占位），
+    //   由 syncSelectionUI 按 selected 条数切换显示与按钮可用性。
+    '  <span class="oka-batch" id="oka-batch-bar" style="display:none">',
+    '    <button type="button" class="btn btn-primary btn-sm" id="oka-batch-move">批量移动</button>',
+    '    <button type="button" class="btn btn-warning btn-sm" id="oka-batch-zip">批量打包</button>',
+    '    <button type="button" class="btn btn-danger btn-sm" id="oka-batch-delete">批量删除</button>',
+    '  </span>',
     '  <span class="oka-hint">已选 <span id="oka-sel-count" class="badge">0</span> 项 &middot; 点文件名左侧区域即可选中 &middot; 点名称进入文件夹 / 预览文件 &middot; 每行下载按钮可下载文件或整个文件夹</span>',
     '</span>'
+  ].join('\n');
+
+  // v1.6.31 通知历史面板：常驻入口（铃铛 + 徽标）+ 列表 + 一键清空。
+  // 独立于浮层 —— 浮层是"正在发生"，这里是"曾经发生"。
+  var HTML_HIST = [
+    '<div id="oka-hist-wrap" style="display:none">',
+    '  <div class="oka-hist-head">',
+    '    <span class="oka-hist-title">通知历史</span>',
+    '    <span class="oka-hist-acts">',
+    '      <button type="button" class="oka-hist-clear" title="清空历史记录">清空</button>',
+    '      <button type="button" class="oka-hist-close" title="关闭">&times;</button>',
+    '    </span>',
+    '  </div>',
+    '  <div class="oka-hist-list"></div>',
+    '  <div class="oka-hist-empty" style="display:none">暂无通知</div>',
+    '</div>'
+  ].join('\n');
+
+  // v1.6.31 常驻入口：铃铛 + 未读徽标。放在 body 末尾，fixed 定位不占版面。
+  var HTML_HIST_BTN = [
+    '<button type="button" id="oka-hist-btn" title="查看通知历史">',
+    '  <span class="oka-hist-icon">&#9873;</span>',
+    '  <span class="oka-hist-badge" id="oka-hist-badge" style="display:none">0</span>',
+    '</button>'
   ].join('\n');
 
   // 追加到原版 #move-modal .modal-body：目录浏览 + 本次移动项 + 结果
@@ -1505,6 +1536,7 @@
 
     // 同 key 命中时刷新内容 + 累计计数（add 与 adopt 共用）
     function bump(it, level, html) {
+      var wasNew = (it.count === 0);
       it.count += 1;
       it.level = level;              // 级别可能升级（warning → danger）
       it.html = html;
@@ -1513,6 +1545,10 @@
       if (body.length) { body.html(html); }
       $('.oka-toast-count', it.el).text('×' + it.count).toggle(it.count > 1);
       armTimer(it);
+      // ★ v1.6.31 历史必须在这里记：只有 bump 知道"这条已经存在，
+      //   本次是第 count 次"。放在 show() 外面会把一条 ×3 的通知写成
+      //   3 条历史记录，回看时数字对不上。
+      pushHist(level, html, it.count);
     }
 
     // 给一条 toast 绑上「关闭 / 悬停暂停」的交互（add 与 adopt 共用）。
@@ -1579,6 +1615,7 @@
       $('#oka-toasts .oka-toasts-list').prepend(el);
       armTimer(rec);
       refreshBar();
+      pushHist(level, html, 1);
     }
 
     // -----------------------------------------------------------------
@@ -1636,6 +1673,7 @@
       $('#oka-toasts .oka-toasts-list').prepend($n);
       armTimer(rec);
       refreshBar();
+      pushHist(level, text, 1);
     }
 
     function watchHostAlerts() {
@@ -1652,11 +1690,39 @@
       }).observe(box, { childList: true });
     }
 
+    // -----------------------------------------------------------------
+    // v1.6.31 通知历史（环形缓冲）
+    //
+    // 用户诉求：浮层会自动消失，消失后想回看曾经的通知却查不到。
+    // 做法：add / bump / adopt 每产生或更新一条就往历史推一份
+    // （时间戳 + 累计计数），上限 HIST_MAX，超出挤掉最早的。
+    //
+    // 为什么不用 DOM：浮层节点会被 remove() 摘掉，历史必须活在中转数据里。
+    // 为什么上限 50：通知是"回看"，不是档案库。
+    // -----------------------------------------------------------------
+    var HIST_MAX = 50;
+    var history = [];
+
+    function pushHist(level, html, count) {
+      var t = new Date();
+      function p(n) { return ('0' + n).slice(-2); }
+      history.unshift({
+        level: level,
+        html: html,
+        count: count || 1,
+        at: p(t.getHours()) + ':' + p(t.getMinutes()) + ':' + p(t.getSeconds())
+      });
+      while (history.length > HIST_MAX) { history.pop(); }
+      renderHistBadge();
+    }
+
     return {
       add: add,
       clear: clear,
       adopt: adopt,
       watchHostAlerts: watchHostAlerts,
+      hist: function () { return history.slice(); },
+      histClear: function () { history = []; renderHistBadge(); },
       // 默认 key = level + html：同一句话重复出现时合并成 ×N，
       // 不同内容各自成条（避免把不同错误糊成一条）。
       show: function (level, html, key) {
@@ -1664,6 +1730,106 @@
       }
     };
   })();
+
+  // ---------------------------------------------------------------------
+  // v1.6.31 通知历史 UI
+  //
+  // 用户诉求：「通知浮层消失后，想查曾经的通知却查不到」。
+  // OkaToast 已把每条通知（含累计计数与时间戳）推进环形缓冲，
+  // 这里负责把它显示出来，并给一个常驻入口（页面右下角铃铛）。
+  //
+  // 徽标显示的是**未读条数**——只看过一眼就清零，不是历史总条数；
+  // 总条数在面板标题下由列表本身呈现。
+  // ---------------------------------------------------------------------
+  var gHistUnread = 0;
+
+  function renderHistBadge() {
+    var b = document.getElementById('oka-hist-badge');
+    if (!b) { return; }
+    if (gHistUnread > 0) {
+      b.textContent = gHistUnread > 99 ? '99+' : String(gHistUnread);
+      b.style.display = '';
+    } else {
+      b.style.display = 'none';
+    }
+  }
+
+  function renderHistList() {
+    var box = document.querySelector('#oka-hist-wrap .oka-hist-list');
+    var empty = document.querySelector('#oka-hist-wrap .oka-hist-empty');
+    if (!box) { return; }
+    var h = OkaToast.hist();
+    if (!h.length) {
+      box.innerHTML = '';
+      if (empty) { empty.style.display = ''; }
+      return;
+    }
+    if (empty) { empty.style.display = 'none'; }
+    box.innerHTML = h.map(function (r) {
+      var cnt = (r.count > 1)
+        ? '<span class="oka-hist-count">×' + r.count + '</span>' : '';
+      return '<div class="oka-hist-item oka-hist-' + r.level + '">' +
+               '<span class="oka-hist-time">' + r.at + '</span>' +
+               cnt +
+               '<span class="oka-hist-body">' + r.html + '</span>' +
+             '</div>';
+    }).join('');
+  }
+
+  function toggleHist(force) {
+    var w = document.getElementById('oka-hist-wrap');
+    if (!w) { return; }
+    var show = (typeof force === 'boolean') ? force : (w.style.display === 'none');
+    w.style.display = show ? '' : 'none';
+    if (show) {
+      renderHistList();
+      gHistUnread = 0;          // 打开即视为已读
+      renderHistBadge();
+    }
+  }
+
+  function installHistUI() {
+    if (document.getElementById('oka-hist-btn')) { return; }
+    // OkaToast 的 pushHist 在模块内部，徽标要等它推了才知道有几条未读 ——
+    // 这里挂一个轻量轮询（只读 length，不重算任何东西）。
+    installHistBtn();
+    installHistPanel();
+    setInterval(function () {
+      if (document.getElementById('oka-hist-wrap') &&
+          document.getElementById('oka-hist-wrap').style.display !== 'none') { return; }
+      var n = OkaToast.hist().length;
+      if (n > gHistUnread) {
+        gHistUnread = n;
+        renderHistBadge();
+      }
+    }, 1000);
+  }
+
+  function installHistBtn() {
+    var tmp = document.createElement('div');
+    tmp.innerHTML = HTML_HIST_BTN;
+    var btn = tmp.firstChild;
+    document.body.appendChild(btn);
+    btn.addEventListener('click', function () { toggleHist(); });
+  }
+
+  function installHistPanel() {
+    var tmp = document.createElement('div');
+    tmp.innerHTML = HTML_HIST;
+    var w = tmp.firstChild;
+    document.body.appendChild(w);
+    w.addEventListener('click', function (e) {
+      var t = e.target;
+      if (!t || !t.className) { return; }
+      if (t.className.indexOf('oka-hist-close') >= 0) { toggleHist(false); }
+      if (t.className.indexOf('oka-hist-clear') >= 0) {
+        OkaToast.histClear();
+        gHistUnread = 0;
+        renderHistBadge();
+        renderHistList();
+      }
+    });
+  }
 
   // 结果条：签名不变（调用点零改动），内部改走 OkaToast 浮层
   function showResult(level, html) {
@@ -2299,6 +2465,8 @@
       $(this).toggleClass('oka-selected', on);
     });
     $('#oka-sel-count').text(keys.length);
+    // v1.6.31：选中数变化时同步批量操作栏的可见性与可用性
+    batchBarSync();
   }
 
   function bindSelection() {
@@ -2361,6 +2529,18 @@
       syncSelectionUI();
     });
     $('#oka-select-none').on('click', function () { resetSelectionOnReload(); });
+
+    // v1.6.31 批量操作三个按钮
+    $('#oka-batch-move').on('click', function () {
+      var items = selectedItems();
+      if (!items.length) {
+        OkaToast.show('warning', '<strong>没有选中项</strong> 先勾选要移动的文件或文件夹。');
+        return;
+      }
+      openEnhancedMove(null);          // 传 null：走 pendingMove 组装逻辑
+    });
+    $('#oka-batch-zip').on('click', function () { batchZipDownload(); });
+    $('#oka-batch-delete').on('click', function () { batchDelete(); });
 
     // 关闭移动弹窗即视为这次操作结束：清掉选择与待移动清单。
     // 否则「勾 A → 开弹窗看一眼 → 关掉 → 勾 B → 再开」会看到 A 还在里面。
@@ -2438,6 +2618,166 @@
     e.preventDefault();
     e.stopPropagation();       // 原版 button handler 不再执行，不会重复弹窗/重复移动
     openEnhancedMove(tr);
+  }
+
+  // ---------------------------------------------------------------------
+  // v1.6.31 批量操作：移动 / 打包 / 删除
+  //
+  // 复用三件已有的东西，不另起炉灶：
+  //   · selected 映射（path -> {path,name,isDir}）—— 多选状态
+  //   · ajaxForm('move'|'delete') —— 原版接口，逐条串行
+  //   · collectTree / fetchBytes / buildZip —— 目录打包三件套
+  //
+  // 两条硬规则：
+  //   ① 删除必须二次确认：不可逆，且原版 delete 是逐条的。
+  //   ② 空字节当失败：服务端回空体（中间层吞掉 / 出错页）时存下来的
+  //      0 字节 zip 比"打包失败"更难发现。
+  // ---------------------------------------------------------------------
+  function selectedItems() {
+    var out = [];
+    for (var k in selected) {
+      if (Object.prototype.hasOwnProperty.call(selected, k)) { out.push(selected[k]); }
+    }
+    return out;
+  }
+
+  function batchBarSync() {
+    var n = selectedItems().length;
+    var bar = document.getElementById('oka-batch-bar');
+    if (bar) { bar.style.display = n ? '' : 'none'; }
+    var dz = document.getElementById('oka-batch-zip');
+    var dd = document.getElementById('oka-batch-delete');
+    // 打包与删除都要求确有选中项；移动没选中时 openEnhancedMove 自己会提示。
+    if (dz) { dz.disabled = !n; }
+    if (dd) { dd.disabled = !n; }
+  }
+
+  // 批量打包：文件直接读，目录递归 collectTree，统一进 buildZip。
+  // 串行而非并发：并发会把浏览器连接数占满，进度条还会互相抢。
+  function batchZipDownload() {
+    var items = selectedItems();
+    if (!items.length) {
+      OkaToast.show('warning', '<strong>没有选中项</strong> 先勾选要打包的文件或文件夹。');
+      return;
+    }
+    var entries = [];
+    var files = 0, dirs = 0;
+    var idx = 0;
+
+    function next() {
+      if (idx >= items.length) {
+        if (!entries.length) {
+          OkaToast.show('warning', '<strong>打包结果为空</strong> 选中的目录里没有文件。');
+          return;
+        }
+        var d = new Date();
+        function p(n) { return ('0' + n).slice(-2); }
+        var name = 'oka-batch-' + d.getFullYear() + p(d.getMonth() + 1) +
+                   p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) +
+                   p(d.getSeconds()) + '.zip';
+        try {
+          saveBytesAs(name, buildZip(entries), 'application/zip');
+        } catch (e) {
+          OkaToast.show('danger', '<strong>打包失败</strong> ' + esc(e && e.message ? e.message : e));
+          return;
+        }
+        OkaToast.show('success',
+          '<strong>已打包 ' + entries.length + ' 个文件</strong>（' +
+          files + ' 个文件 · ' + dirs + ' 个目录）→ ' + esc(name));
+        resetSelectionOnReload();
+        return;
+      }
+      var it = items[idx++];
+      OkaToast.show('info',
+        '<strong>正在收集</strong> ' + idx + '/' + items.length + '：' + esc(it.name) + ' …',
+        'batch-zip-progress');
+      if (it.isDir) {
+        dirs++;
+        collectTree(it.path, it.name + '/', { files: [], dirs: [] }, 0, {})
+          .then(function (acc) {
+            for (var i = 0; i < acc.files.length; ++i) {
+              entries.push({ name: acc.files[i].name, bytes: null, path: acc.files[i].path });
+            }
+            return fillBytes(entries);
+          })
+          .then(next, function (err) {
+            OkaToast.show('danger',
+              '<strong>跳过</strong> ' + esc(it.name) + '：' + esc(err && err.message ? err.message : err));
+            next();
+          });
+      } else {
+        files++;
+        fetchBytes(it.path).then(function (bytes) {
+          // ★ 空字节必须当失败（与单文件下载同规则）
+          if (!bytes || !bytes.length) { throw new Error('服务端返回空内容'); }
+          entries.push({ name: it.name, bytes: bytes });
+          next();
+        }, function (err) {
+          OkaToast.show('danger',
+            '<strong>跳过</strong> ' + esc(it.name) + '：' + esc(err && err.message ? err.message : err));
+          next();
+        });
+      }
+    }
+    next();
+  }
+
+  // 占位：entries 里 bytes 为 null 的统一在这里补齐（目录递归产生的项）
+  function fillBytes(entries) {
+    var i = 0;
+    function step() {
+      while (i < entries.length && entries[i].bytes) { ++i; }
+      if (i >= entries.length) { return Promise.resolve(entries); }
+      var e = entries[i];
+      return fetchBytes(e.path).then(function (b) {
+        if (!b || !b.length) { throw new Error('服务端返回空内容'); }
+        e.bytes = b;
+        ++i;
+        return step();
+      });
+    }
+    return step();
+  }
+
+  // 批量删除：二次确认 + 逐条串行 + 失败汇总。和 doMove 同构。
+  function batchDelete() {
+    var items = selectedItems();
+    if (!items.length) {
+      OkaToast.show('warning', '<strong>没有选中项</strong> 先勾选要删除的文件或文件夹。');
+      return;
+    }
+    var names = items.slice(0, 5).map(function (o) { return o.name; }).join('、');
+    var more = items.length > 5 ? ' 等 ' + items.length + ' 项' : '';
+    if (!window.confirm('确认删除 ' + names + more + ' ？\n删除后无法恢复。')) { return; }
+
+    var ok = 0, fail = 0;
+    var failures = [];
+    var idx = 0;
+    function next() {
+      if (idx >= items.length) {
+        var cls = fail ? 'danger' : 'success';
+        var msg = '<strong>删除完成</strong> 成功 ' + ok + ' 项 · 失败 ' + fail + ' 项';
+        if (failures.length) {
+          msg += '<div class="oka-move-failures">' +
+                 failures.map(function (s) { return esc(s); }).join('<br>') + '</div>';
+        }
+        OkaToast.show(cls, msg);
+        resetSelectionOnReload();
+        reload();
+        return;
+      }
+      var it = items[idx++];
+      OkaToast.show('info',
+        '<strong>正在删除</strong> ' + idx + '/' + items.length + '：' + esc(it.name) + ' …',
+        'batch-del-progress');
+      ajaxForm('delete', { path: noSlash(it.path) }).then(function () {
+        ok++; next();
+      }, function (err) {
+        fail++; failures.push(it.name + '：' + (err && err.message ? err.message : err));
+        next();
+      });
+    }
+    next();
   }
 
   function openEnhancedMove(tr) {
@@ -2618,6 +2958,9 @@
       //   这里挂上接管，原页面逻辑不知情，但节点被搬进浮层，
       //   自动获得限量 / 同类合并（截图里同文案重复 4 次 → 合并成 ×4）/ 一键清除。
       if (typeof OkaToast !== 'undefined') { OkaToast.watchHostAlerts(); }
+      // v1.6.31：通知历史入口（铃铛 + 面板）。放在 watchHostAlerts 之后，
+      //   保证历史缓冲已经开始记，徽标才不会一开始就漏。
+      if (typeof OkaToast !== 'undefined') { installHistUI(); }
     } catch (e) {
       // v1.6.28：原先是 $('.container').prepend(alert) —— 每次初始化失败都
       // 往文档流顶部加一条、没有 close、不清空，反复失败就能堆成一串。
