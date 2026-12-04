@@ -277,7 +277,7 @@
 //     要「现在到底开没开」，带 latch 会让用户以为开着、点下去却启动失败。
 //     新增 authState / latchLeft 两个字段，下次再反馈不一致能直接定性。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.35"
+#define OKA_BUILD_TAG @"v1.6.36"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 

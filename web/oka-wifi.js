@@ -1603,7 +1603,7 @@
       refreshBar();
     }
 
-    function add(level, html, key) {
+    function add(level, html, key, noHist) {
       ensureBox();
       // 同类去重：同 key 只更新，不新增
       for (var i = 0; i < items.length; i++) {
