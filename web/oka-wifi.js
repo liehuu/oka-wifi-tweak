@@ -742,7 +742,8 @@
     //   就是一堆散装文件，用户拿不到那个文件夹。以 0 字节 + "/" 结尾写入
     //   是标准 ZIP 做法，任何解压工具都会先建好顶层目录。
     var acc = { dirs: [rootRel], files: [] };
-    showResult('info', '<strong>正在读取目录</strong> ' + esc(rootRel));
+    showResult('info', '<strong>正在读取目录</strong> ' + esc(rootRel),
+      'list|' + rootRel, true);
 
     collectTree(dir, rootRel, acc, 0, {}).then(function () {
       var entries = [];
@@ -851,18 +852,22 @@
       return;
     }
 
+    // v1.6.35：进度通知必须带 key —— 否则每个百分点都单独入历史（见
+    //   showResult 处注释）。这里整条下载链用同一个 key：
+    //   进度只更新最新一条，不再逐条堆。
+    var dk = 'download|' + d.path;
     showResult('info', '<strong>正在读取</strong> ' + esc(name) +
-      (known !== null ? ' · ' + fmtSize(known) : '') + ' …');
+      (known !== null ? ' · ' + fmtSize(known) : '') + ' …', dk, true);
     fetchBytes(d.path, function (loaded, total) {
       if (!(total > 0)) {
         showResult('info', '<strong>正在读取</strong> ' + esc(name) +
-          ' · 已收到 ' + fmtSize(loaded) + ' …');
+          ' · 已收到 ' + fmtSize(loaded) + ' …', dk, true);
         return;
       }
       var pct = Math.floor(loaded * 100 / total);
       if (pct > 100) { pct = 100; }
       showResult('info', '<strong>正在读取</strong> ' + esc(name) +
-        ' · ' + pct + '%（' + fmtSize(loaded) + ' / ' + fmtSize(total) + '）');
+        ' · ' + pct + '%（' + fmtSize(loaded) + ' / ' + fmtSize(total) + '）', dk, true);
     }).then(function (bytes) {
       // ★ 空字节必须当失败：服务端要是回了个空体（被中间层吞掉、出错页等），
       //   当成成功就会存下一个 0 字节文件，用户以为下好了、打开却是坏的。
@@ -1537,7 +1542,10 @@
     }
 
     // 同 key 命中时刷新内容 + 累计计数（add 与 adopt 共用）
-    function bump(it, level, html) {
+    function bump(it, level, html, noHist) {
+      // noHist 只在 add 首次创建时能拿到（record 上已有）；这里允许
+      // 再次传入以覆盖，兼容 adopt() 那条不带该参数的路径。
+      if (noHist !== undefined) { it.noHist = !!noHist; }
       var wasNew = (it.count === 0);
       it.count += 1;
       it.level = level;              // 级别可能升级（warning → danger）
@@ -1550,7 +1558,9 @@
       // ★ v1.6.31 历史必须在这里记：只有 bump 知道"这条已经存在，
       //   本次是第 count 次"。放在 show() 外面会把一条 ×3 的通知写成
       //   3 条历史记录，回看时数字对不上。
-      pushHist(level, html, it.count);
+      // v1.6.35：noHist 的（进度类）不入史 —— 否则同 key 的第 2..N 次
+      //   仍会进来、只是 count 在涨，历史照样被几十条进度灌满。
+      if (!it.noHist) { pushHist(level, html, it.count); }
     }
 
     // 给一条 toast 绑上「关闭 / 悬停暂停」的交互（add 与 adopt 共用）。
@@ -1598,7 +1608,7 @@
       // 同类去重：同 key 只更新，不新增
       for (var i = 0; i < items.length; i++) {
         if (items[i].key !== key) { continue; }
-        bump(items[i], level, html);
+        bump(items[i], level, html, noHist);
         return;
       }
       // 限量：超了先挤掉最早的
@@ -1612,12 +1622,12 @@
       bindChrome(el);
       $('.oka-toast-body', el).html(html);
       var rec = { key: key, level: level, html: html, count: 1,
-                  el: el, timer: null };
+                  el: el, timer: null, noHist: !!noHist };
       items.push(rec);
       $('#oka-toasts .oka-toasts-list').prepend(el);
       armTimer(rec);
       refreshBar();
-      pushHist(level, html, 1);
+      if (!rec.noHist) { pushHist(level, html, 1); }
     }
 
     // -----------------------------------------------------------------
@@ -1734,8 +1744,13 @@
       histClear: function () { history = []; },
       // 默认 key = level + html：同一句话重复出现时合并成 ×N，
       // 不同内容各自成条（避免把不同错误糊成一条）。
-      show: function (level, html, key) {
-        add(level, html, key || (level + '|' + html));
+      // 第四参数 noHist：进度类通知传 true，只刷浮层、不进历史。
+      // v1.6.35 用户反馈「下载一个文件，通知历史堆 5 条」—— 根因是每次
+      // 进度回调都 showResult → pushHist，且每次 html 都不同（0%/83%/100%），
+      // key 去重形同虚设。给 key 只是减少条数（bump 也入史），真正的修法是
+      // 让进度根本不入史：回看时用户要的是「成没成功」，不是它 83% 时啥样。
+      show: function (level, html, key, noHist) {
+        add(level, html, key || (level + '|' + html), noHist);
       }
     };
   })();
@@ -1827,9 +1842,13 @@
     });
   }
 
-  // 结果条：签名不变（调用点零改动），内部改走 OkaToast 浮层
-  function showResult(level, html) {
-    OkaToast.show(level, html);
+  // 结果条：内部走 OkaToast 浮层。
+  // ★ 第三参数 key 必传场景：同一个对象的**连续进度**通知。
+  //   v1.6.35 实测教训：不传时 key 默认取 level+'|'+html，而每次进度的
+  //   html 都不一样（0%/83%/100%），去重形同虚设 —— 用户下载一个 17MB
+  //   文件，通知历史里堆了 5 条，全在同一秒。history 想去重也无从下手。
+  function showResult(level, html, key, noHist) {
+    OkaToast.show(level, html, key, noHist);
   }
 
   function clearResult() { OkaToast.clear(); }

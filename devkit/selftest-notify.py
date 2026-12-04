@@ -49,8 +49,8 @@ CASES = [
      '#oka-toasts .oka-toasts-clear-x {'),
 
     ("N6 showResult 改回文档流", JS,
-     "    OkaToast.show(level, html);\n  }\n\n  function clearResult()",
-     "    $('#alerts').prepend('<div>' + html + '</div>');\n  }\n\n  function clearResult()"),
+     "    OkaToast.show(level, html, key, noHist);\n  }",
+     "    $('#alerts').prepend('<div>' + html + '</div>');\n  }"),
 
     ("N7 初始化失败改回 prepend alert", JS,
      "            '<strong>增强层初始化失败</strong> 原页面功能不受影响：' +",
@@ -95,7 +95,13 @@ CASES = [
      "      while (history.length > HIST_MAX) { history.pop(); }",
      "      /* 无上限 */"),
     ("N12 bump 里不记历史", JS,
-     "      pushHist(level, html, it.count);", "      /* 不记 */"),
+     "      if (!it.noHist) { pushHist(level, html, it.count); }",
+     "      /* 不记 */"),
+    # ---- N15 v1.6.35 进度通知不写历史 ----
+    ("N15 下载起始进度改成入史", JS,
+     "      (known !== null ? ' · ' + fmtSize(known) : '') + ' …', dk, true);",
+     "      (known !== null ? ' · ' + fmtSize(known) : '') + ' …', dk);"),
+
     # ---- N13 上传卡片完成即隐藏 ----
     ("N13 finish 不隐藏卡片", JS,
      '      renderTasks();\n      tasksVisible(false);',

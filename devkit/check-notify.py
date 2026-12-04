@@ -336,6 +336,28 @@ def main():
         fails.append("N13 js: 重试前没唤出卡片 - 用户在历史里点了重试，"
                      "界面毫无变化，会以为点了没生效")
 
+    # ---- N15 v1.6.35 进度通知不写历史 ----
+    # 用户装机反馈：「下载一个文件，为啥跳这么多通知」。
+    # 根因两层：① 每个进度回调都 showResult->pushHist，且 html 各不同
+    #   （0%/83%/100%），key 去重形同虚设；② 就算给了 key，bump() 里也
+    #   调 pushHist（为让 xN 进历史），同 key 第 2..N 次仍会进来。
+    # 修法：引入 noHist，进度类只刷浮层不写历史。
+    if "noHist" not in code:
+        fails.append("N15 js: 整个文件找不到 noHist —— 进度通知会灌满历史"
+                     "（v1.6.35 用户实测：下载一个文件堆 5 条）")
+    if "if (!rec.noHist) { pushHist" not in code:
+        fails.append("N15 js: add() 没按 noHist 跳过 pushHist —— 首次创建"
+                     "的进度通知照样入史")
+    if "if (!it.noHist) { pushHist" not in code:
+        fails.append("N15 js: bump() 没按 noHist 跳过 pushHist —— 同 key 第"
+                     "2..N 次进度仍会入史，只是 count 在涨")
+    # 下载进度那三处 + 列目录那处，必须带第四参 true
+    if code.count("dk);") > 0:
+        fails.append("N15 js: 有进度 notify 写成 dk); 而非 dk, true); —— "
+                     "它们会入史")
+    if "rootRel);" in code.replace("rootRel, true);", ""):
+        fails.append("N15 js: 列目录进度没带 noHist")
+
     # N8 空容器不能占版面
     if "toggle(items.length > 0)" not in code:
         fails.append("N8 js: 空容器没有按条数隐藏 —— 顶部会留一条常驻标题栏")
