@@ -99,6 +99,17 @@ CASES = [
     ("N12 打开面板不清零未读", JS,
      "      gHistUnread = 0;          // 打开即视为已读", "      /* 不清零 */"),
 
+    # ---- N13 上传卡片完成即隐藏 ----
+    ("N13 finish 不隐藏卡片", JS,
+     '      renderTasks();\n      tasksVisible(false);',
+     '      renderTasks();\n      /* 不隐藏 */;' ),
+    ("N13 失败通知不带重试按钮", JS,
+     '          \'<button type="button" class="btn btn-xs btn-danger oka-hist-retry">重试失败项</button>\' +',
+     "          '<!-- 无重试按钮 -->' +" ),
+    ("N13 重试前不唤出卡片", JS,
+     '    tasksVisible(true);\n    retryFailed();',
+     '    /* 不唤出 */\n    retryFailed();' ),
+
     ("N8 空容器常驻", JS,
      "      $('#oka-toasts').toggle(items.length > 0);",
      "      $('#oka-toasts').show();"),

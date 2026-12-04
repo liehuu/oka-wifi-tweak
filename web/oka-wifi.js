@@ -1821,6 +1821,15 @@
     w.addEventListener('click', function (e) {
       var t = e.target;
       if (!t || !t.className) { return; }
+      // v1.6.32：历史里的「重试失败项」。上传任务卡片已按要求在完成后隐藏，
+      //   这是唯一保留的重试入口。用事件委托而不是给每个按钮单独绑 ——
+      //   历史每渲染一次就是一批新 DOM，逐个绑等于每次重绑。
+      if (t.className.indexOf('oka-hist-retry') >= 0) {
+        if (typeof window.okaRetryFailedUpload === 'function') {
+          window.okaRetryFailedUpload();
+        }
+        return;
+      }
       if (t.className.indexOf('oka-hist-close') >= 0) { toggleHist(false); }
       if (t.className.indexOf('oka-hist-clear') >= 0) {
         OkaToast.histClear();
@@ -2138,20 +2147,59 @@
 
     function finish(wasCancelled) {
       running = false;
+      // v1.6.32：用户明确要求「任务完成后卡片就不见」。所以三种收尾都隐藏，
+      // 包括有失败的那种 —— 有失败也不留在卡片里。
+      // 但重试能力不能跟着卡片一起消失：失败清单先交给通知历史，
+      // 由历史里的「重试」按钮回调 retryFailed()（见 window.okaRetryFailedUpload）。
+      var failedHere = [];
+      for (var i = 0; i < tasks.length; i++) {
+        if (tasks[i].state === 'fail' || tasks[i].state === 'skip') {
+          failedHere.push(tasks[i]);
+        }
+      }
       renderTasks();
+      tasksVisible(false);
       reload();
       if (wasCancelled) {
         showResult('warning', '<strong>上传已取消</strong> 已完成的部分已保留在手机上。');
       } else if (failCount === 0) {
         showResult('success', '<strong>上传完成</strong> 全部 ' + okCount + ' 项成功 → ' + esc(base));
       } else {
-        showResult('danger', '<strong>上传完成，但有失败项</strong> 成功 ' + okCount +
-          ' 项 · 失败 / 跳过 ' + failCount + ' 项。可在任务列表里点「重试失败项」。');
+        var names = failedHere.slice(0, 5).map(function (t) { return t.label; }).join('、');
+        var more = failedHere.length > 5 ? ' 等 ' + failedHere.length + ' 项' : '';
+        showResult('danger',
+          '<strong>上传有失败项</strong> 成功 ' + okCount + ' 项 · 失败 / 跳过 ' +
+          failCount + ' 项' + (more ? '（' + esc(names) + more + '）' : '') +
+          '<div class="oka-task-retry-inline">' +
+          '<button type="button" class="btn btn-xs btn-danger oka-hist-retry">重试失败项</button>' +
+          '</div>');
       }
     }
 
     next();
   }
+
+  // v1.6.32：通知历史的「重试」按钮要走这里。上传任务卡片已按用户要求
+  // 在完成后隐藏，但重试能力不能跟着消失 —— 由历史里的按钮回调过来。
+  window.okaRetryFailedUpload = function () {
+    if (running) {
+      OkaToast.show('warning', '<strong>上传仍在进行</strong> 等这批结束后再重试。');
+      return false;
+    }
+    var has = false;
+    for (var i = 0; i < tasks.length; i++) {
+      if (tasks[i].state === 'fail' || tasks[i].state === 'skip') { has = true; break; }
+    }
+    if (!has) {
+      OkaToast.show('info', '<strong>没有失败项</strong> 这一批全部成功了，无需重试。');
+      return false;
+    }
+    // 重试进行中要把卡片唤出，否则用户在历史里点了重试却看不到任何进度。
+    // 重试结束（finish）又会自动隐藏 —— 「完成后不见」仍然成立。
+    tasksVisible(true);
+    retryFailed();
+    return true;
+  };
 
   function retryFailed() {
     if (running) { return; }

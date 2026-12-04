@@ -277,6 +277,32 @@ def main():
         fails.append("N12 js: 打开历史面板没有清零未读 —— 徽标数字只涨不消，"
                      "很快就失去提示意义")
 
+    # ---- N13 v1.6.32 上传卡片完成即隐藏 ----
+    # 用户装机反馈：「上传任务的卡片，我想让他在任务完成后就不见，如果有失败，
+    #   可以在历史通知那里进行重试，而不是在这里显示。」
+    _fin = _fn(code, "function finish(")
+    if _fin is None:
+        fails.append("N13 js: 找不到 finish() 函数体")
+    else:
+        # 按函数体查，不按全局 —— tasksVisible(false) 别处也有（清除记录按钮），
+        # 全局查分不清是哪处被删
+        if "tasksVisible(false)" not in _fin:
+            fails.append("N13 js: finish() 里没有 tasksVisible(false) - 上传完成后"
+                         "卡片还赖在版面上，用户明确要求它消失")
+        # 有失败项时通知里必须带重试按钮（用户说重试要在历史里做）
+        if "failCount === 0" in _fin and "oka-hist-retry" not in _fin:
+            fails.append("N13 js: 有失败项时通知里没有 oka-hist-retry 按钮 - 卡片藏了、"
+                         "重试入口也没了，功能凭空消失")
+    if "window.okaRetryFailedUpload" not in code:
+        fails.append("N13 js: 缺 window.okaRetryFailedUpload - 历史里的重试按钮没有回调目标")
+    _rf = _fn(code, "window.okaRetryFailedUpload = function")
+    if _rf is not None and "retryFailed()" not in _rf:
+        fails.append("N13 js: window.okaRetryFailedUpload 没调 retryFailed() - 按钮点了没反应")
+    # ④ 重试前必须唤出卡片（否则用户在历史点了重试看不到进度）
+    if _rf is not None and "tasksVisible(true)" not in _rf:
+        fails.append("N13 js: 重试前没唤出卡片 - 用户在历史里点了重试，"
+                     "界面毫无变化，会以为点了没生效")
+
     # N8 空容器不能占版面
     if "toggle(items.length > 0)" not in code:
         fails.append("N8 js: 空容器没有按条数隐藏 —— 顶部会留一条常驻标题栏")

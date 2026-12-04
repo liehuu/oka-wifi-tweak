@@ -653,3 +653,10 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
   .oka-selbar { display: block; margin: 6px 0 0; }
   .oka-selbar .btn { margin: 0 4px 0 0; }
 }
+
+/* --- v1.6.32 通知历史内的「重试失败项」按钮 ---
+ * 上传任务卡片已按用户要求在完成后隐藏，这是保留的重试入口。
+ * 按钮很小，贴在上传失败那条通知下面，不抢正文。 */
+#oka-hist-wrap .oka-task-retry-inline { margin-top: 6px; }
+#oka-hist-wrap .oka-hist-retry { cursor: pointer; }
+#oka-hist-wrap .oka-hist-retry:hover { background: #c0392b; color: #fff; }

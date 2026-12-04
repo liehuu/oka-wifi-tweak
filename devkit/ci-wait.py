@@ -35,15 +35,21 @@ def die(msg, code):
 
 
 def get_token():
-    p = subprocess.run(
-        ["git", "credential", "fill"],
-        input="protocol=https\nhost=github.com\n\n",
-        capture_output=True, text=True)
-    for line in p.stdout.splitlines():
-        if line.startswith("password="):
-            return line[len("password="):]
-    die("✗ 取不到 GitHub token", 2)
+    """只从环境变量 OKA_GITHUB_TOKEN 取 token。
 
+    ★ 绝不调 git credential fill：本机凭据助手是 GCM（GUI 程序），
+      非交互 shell 里调它必然弹「Connect to GitHub」授权窗。
+      GIT_TERMINAL_PROMPT=0 管不了它 —— 那只约束 git 自己的终端提示，
+      GCM 自己决定弹不弹。用户已四次被这个弹窗搞烦，所以这条路整个删掉。
+    """
+    _t = os.environ.get("OKA_GITHUB_TOKEN")
+    if _t:
+        return _t
+    sys.stderr.write(
+        "✗ 环境变量 OKA_GITHUB_TOKEN 未设置，脚本中止（不调 git、不弹窗）。" + chr(10) +
+        "  设好再跑即可，例如：" + chr(10) +
+        "    set OKA_GITHUB_TOKEN=ghp_xxxxx" + chr(10))
+    raise SystemExit(3)
 
 def api(path, tok):
     """走 curl 子进程，不用 urllib。
@@ -55,12 +61,16 @@ def api(path, tok):
     """
     for attempt in range(3):
         p = subprocess.run(
-            ["curl", "-s", "--max-time", "30",
+            # --noproxy 见 push-via-api.py 的同名注释：本机代理对 GitHub 502，
+            #   而 GitHub 可直连。不加就每轮都要重试。
+            (['curl', '--proxy', os.environ['OKA_GH_PROXY']] if os.environ.get('OKA_GH_PROXY')
+             else ['curl', '--noproxy', 'api.github.com']) + ['-s', '--max-time', '30',
              "-H", "Authorization: Bearer " + tok,
              "-H", "Accept: application/vnd.github+json",
              "https://api.github.com" + path],
-            capture_output=True, text=True)
-        if p.returncode == 0 and p.stdout.strip():
+            capture_output=True, text=True,
+                               encoding="utf-8", errors="replace")
+        if p.returncode == 0 and p.stdout is not None and p.stdout.strip():
             try:
                 return json.loads(p.stdout)
             except ValueError:
