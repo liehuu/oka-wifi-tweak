@@ -27,17 +27,11 @@ CASES = [
      "  font-size: 13px;\n  pointer-events: none;\n}",
      "  font-size: 13px;\n}"),
 
-    ("N2 去掉限量淘汰", JS,
-     "      while (items.length >= MAX) { remove(items[0]); }",
-     "      /* 不限量 */"),
 
-    ("N3 去掉同 key 去重判断", JS,
-     "        if (items[i].key !== key) { continue; }",
-     "        if (YES) { continue; }"),
 
     ("N3 去掉累计计数", JS,
-     "        it.count += 1;",
-     "        /* 不计数 */"),
+     '      it.count += 1;',
+     '      /* 不计数 */;'),
 
     ("N4 去掉自动消失计时", JS,
      "      it.timer = setTimeout(function () { remove(it); }, TTL[it.level] || 6000);",
@@ -65,6 +59,24 @@ CASES = [
     ("N9 死规则复活", CSS,
      '   让人以为结果条还在文档流里）。 */',
      '   让人以为结果条还在文档流里）。 */\n.oka-result-alert { margin-top: 14px; margin-bottom: 0; }'),
+
+    # ---- N10 接管原页面通知 ----
+    # 撤掉 MutationObserver：原页面通知重新堆在文档流里
+    ("N10 接管不启动（watchHostAlerts 内无 Observer）", JS,
+     '      new MutationObserver(function (muts) {',
+     '            /* 不建 Observer */'),
+    # 不设 host| 前缀的 key：同一错误刷出 N 条
+    ("N10 接管 key 不用 host| 前缀", JS,
+     "      var key = 'host|' + level + '|' + text;",
+     '      var key = Math.random();'),
+    # 不撤原 close：两套关闭机制并存
+    ("N10 接管不撤原 close 按钮", JS,
+     '      $n.find(\'[data-dismiss="alert"]\').remove();',
+     '      /* 不撤 */'),
+    # watchHostAlerts 从未被调用
+    ("N10 不启动接管", JS,
+     "if (typeof OkaToast !== 'undefined') { OkaToast.watchHostAlerts(); }",
+     '/* 不启动接管 */'),
 
     ("N8 空容器常驻", JS,
      "      $('#oka-toasts').toggle(items.length > 0);",

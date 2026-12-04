@@ -61,6 +61,28 @@ def strip_comments(s):
     return "".join(out)
 
 
+def _fn(src, header):
+    """取 header 起始的函数体（到与之配对的 } 为止）。找不到返回 None。"""
+    i = src.find(header)
+    if i < 0:
+        return None
+    j = src.find('{', i)
+    if j < 0:
+        return None
+    depth = 0
+    k = j
+    n = len(src)
+    while k < n:
+        if src[k] == '{':
+            depth += 1
+        elif src[k] == '}':
+            depth -= 1
+            if depth == 0:
+                return src[i:k + 1]
+        k += 1
+    return None
+
+
 def main():
     raw = open(P, encoding="utf-8").read()
     css = open("web/oka-wifi.css", encoding="utf-8").read()
@@ -82,14 +104,21 @@ def main():
                          "整块浮层区域会挡住页面上的点击")
 
     # N2 限量：超了必须挤掉最早的（否则又无限堆）
-    if "while (items.length >= MAX)" not in code:
-        fails.append("N2 js: 缺限量逻辑（items.length >= MAX 时不淘汰最早的）——"
-                     "通知多了又堆成一串")
+    # 必须在 add() 和 adopt() 两个函数体内**都**有：v1.6.29 起两条入口
+    # 都产出 toast，只堵一条那条就会绕过限量重新堆起来。
+    for _h in ("function add(", "function adopt("):
+        _b = _fn(code, _h)
+        if _b is None or "while (items.length >= MAX)" not in _b:
+            fails.append("N2 js: %s 里缺限量淘汰（items.length >= MAX 时不淘汰最早的）—— 通知多了又堆成一串" % _h[:-2])
 
     # N3 同类去重：同 key 必须只更新+计数，不新增条目
-    if "items[i].key !== key" not in code and "items[i].key !== key" not in code:
-        fails.append("N3 js: 缺同 key 去重判断 —— 同一错误反复出现会刷出 N 条")
-    if "it.count += 1" not in code:
+    # 按函数体查：add/adopt 都要有同 key 去重（共用了写法，但都要有）
+    for _h in ("function add(", "function adopt("):
+        _b = _fn(code, _h)
+        if _b is None or "items[i].key !== key" not in _b:
+            fails.append("N3 js: %s 里缺同 key 去重判断 —— 同一错误反复出现会刷出 N 条" % _h[:-2])
+    if "count += 1" not in code:
+        fails.append("N3 js: 去重时没有累计计数 —— 用户看不出同一件事发生了 N 次")
         fails.append("N3 js: 去重时没有累计计数 —— 用户看不出同一件事发生了 N 次")
 
     # N4 自动消失 + 悬停暂停
@@ -127,17 +156,21 @@ def main():
                              % line.strip()[:60])
                 break
 
-    # N7 初始化失败不能往文档流 prepend（每失败一次堆一条、无 close）
-    #    判据按**白名单**写，不按关键字：剥注释后 prepend( 只允许出现在
-    #    toast 列表那一处（把新条目插到浮层顶部）。别处出现就是往文档流塞，
-    #    无论它塞的是不是 alert。
-    #    第一版按关键字找同行的 alert 字样，被换行绕过：prepend( 与
-    #    <div class=\"alert\"> 分居两行，[^\n]* 匹配不到 —— 判据变摆设。
-    pre = [l.strip() for l in code.split("\n") if "prepend(" in l]
-    for t in pre:
-        if "oka-toasts-list" not in t:
-            fails.append("N7 js: 有 prepend( 不在 toast 列表上（往文档流塞）：%s" % t[:70])
-            break
+    # N7 不许把通知塞回文档流
+    #    ★ v1.6.29 修：原先是白名单式「prepend( 只允许出现在 oka-toasts-list
+    #    那一处」，结果把 adopt() 里往已接管节点内部插计数标签的合法用法
+    #    （$n.prepend('<span class="oka-toast-count">')）也拦了 —— 假 FAIL。
+    #    假 FAIL 比漏报更危险：它会让人去改本来正确的代码。
+    #    改成禁止式：只禁「prepend 到 #alerts / .container」这两个文档流容器，
+    #    别处怎么用都行。禁止式比白名单式准。
+    # 禁止式：只禁塞回这两个文档流容器。列全形态 —— 第一版漏了
+    # .container').first().prepend（实测样本用的就是这个），判据就假通过了。
+    for bad in ("#alerts').prepend", ".container').prepend",
+                ".container').first().prepend",
+                "#alerts').append", ".container').append",
+                ".container').first().append"):
+        if bad in code:
+            fails.append("N7 js: 有 prepend 到文档流容器（%s）—— 又把通知塞回顶部顶列表" % bad[:24])
 
     # N9 死规则不得复活
     #    v1.6.28 装机验证产物时发现的：CSS 里还留着 .oka-result-alert 规则，
@@ -149,6 +182,42 @@ def main():
     if "oka-result-alert" in css_stripped:
         fails.append("N9 css: 出现死规则 .oka-result-alert —— 结果条已改走浮层，"
                      "这个 class 没有任何 JS 再创建")
+
+    # N10 v1.6.29 接管原页面通知
+    #    用户装机反馈：「通知还是会出现很多行，文件列表被通知往下顶」。
+    #    截图里那些是原页面 GCDWebUploader 自己生成的
+    #      error: Failed retrieving contents of "xxx"
+    #    走 #alerts（文档流）。v1.6.28 只搬了我自己那批，原页面的照旧堆。
+    # ★ 三条都必须盯「使用点」而不是名字：破坏样本改的都是使用点
+    #   （new→function NOPE / .remove()→注释 / 调用→注释），定义还在，
+    #   in 型判据会全部假通过。收紧为带括号/分号的调用/使用形态。
+    # 必须在 watchHostAlerts() 函数体内查 —— 源码里还有别处的
+    # MutationObserver（时间列的 applyRowTimes），按全局查堵不住
+    # 「接管没启动」这种破坏。
+    _wb = _fn(code, "function watchHostAlerts(")
+    if _wb is None:
+        fails.append("N10 js: 找不到 watchHostAlerts() 函数体")
+    elif "new MutationObserver" not in _wb:
+        fails.append("N10 js: watchHostAlerts() 里没有 new MutationObserver - 接管没启动，"
+                     "原页面的通知照旧堆在文档流里把列表往下顶")
+    if not re.search(r"OkaToast\.watchHostAlerts\(\);", code):
+        fails.append("N10 js: 缺 OkaToast.watchHostAlerts(); 调用 - 接管从未被启动")
+    if "function adopt(" not in code:
+        fails.append("N10 js: 缺 adopt() - 没有真正的接管逻辑")
+    # 接管必须去重（截图里同文案重复 4 次，应合并成 x4）
+    if "host|" not in code:
+        fails.append("N10 js: 接管没用 host| 前缀做 key - 同一条原页面错误"
+                     "反复出现时会刷出 N 条，合并不了")
+    # 接管必须撤掉 Bootstrap 原 close：两套关闭机制并存会让 items
+    # 计数与界面不一致，限量随之失准
+    # ★ 只能在 adopt() 函数体内查：data-dismiss 在别处也是合法的
+    #   （预览弹窗的关闭按钮）。按位置查，不按全局字样查。
+    ab = _fn(code, "function adopt(")
+    if ab is None:
+        fails.append("N10 js: 找不到 adopt() 函数体")
+    elif not re.search(r"data-dismiss[\s\S]{0,80}?\.remove\(\)", ab):
+        fails.append("N10 js: adopt() 里没有撤掉原 close 按钮 - 两套关闭机制并存，"
+                     "items 计数和界面对不上，限量失准")
 
     # N8 空容器不能占版面
     if "toggle(items.length > 0)" not in code:

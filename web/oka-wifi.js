@@ -1503,6 +1503,41 @@
       $('#oka-toasts').toggle(items.length > 0);
     }
 
+    // 同 key 命中时刷新内容 + 累计计数（add 与 adopt 共用）
+    function bump(it, level, html) {
+      it.count += 1;
+      it.level = level;              // 级别可能升级（warning → danger）
+      it.html = html;
+      it.el.removeClass(LEVELS).addClass('oka-toast-' + level);
+      var body = $('.oka-toast-body', it.el);
+      if (body.length) { body.html(html); }
+      $('.oka-toast-count', it.el).text('×' + it.count).toggle(it.count > 1);
+      armTimer(it);
+    }
+
+    // 给一条 toast 绑上「关闭 / 悬停暂停」的交互（add 与 adopt 共用）。
+    // 抽出来是因为 adopt 接手的是原页面的既有 DOM，同样需要这套交互。
+    function bindChrome(el) {
+      el.on('click', '.oka-toast-close', function () {
+        var me = null;
+        for (var j = 0; j < items.length; j++) {
+          if (items[j].el[0] === el[0]) { me = items[j]; break; }
+        }
+        if (me) { remove(me); }
+      });
+      // 悬停暂停计时：看得完才叫通知，一闪就没的那是干扰
+      el.on('mouseenter', function () {
+        for (var j = 0; j < items.length; j++) {
+          if (items[j].el[0] === el[0]) { stopTimer(items[j]); break; }
+        }
+      });
+      el.on('mouseleave', function () {
+        for (var j = 0; j < items.length; j++) {
+          if (items[j].el[0] === el[0]) { armTimer(items[j]); break; }
+        }
+      });
+    }
+
     function remove(it) {
       stopTimer(it);
       var i = items.indexOf(it);
@@ -1525,14 +1560,7 @@
       // 同类去重：同 key 只更新，不新增
       for (var i = 0; i < items.length; i++) {
         if (items[i].key !== key) { continue; }
-        var it = items[i];
-        it.count += 1;
-        it.level = level;              // 级别可能升级（warning → danger）
-        it.html = html;
-        it.el.removeClass(LEVELS).addClass('oka-toast-' + level);
-        $('.oka-toast-body', it.el).html(html);
-        $('.oka-toast-count', it.el).text('×' + it.count).toggle(it.count > 1);
-        armTimer(it);
+        bump(items[i], level, html);
         return;
       }
       // 限量：超了先挤掉最早的
@@ -1543,24 +1571,7 @@
           '<span class="oka-toast-count" style="display:none"></span>' +
           '<div class="oka-toast-body"></div>' +
         '</div>');
-      el.on('click', '.oka-toast-close', function () {
-        var me = null;
-        for (var j = 0; j < items.length; j++) {
-          if (items[j].el[0] === el[0]) { me = items[j]; break; }
-        }
-        if (me) { remove(me); }
-      });
-      // 悬停暂停计时：看得完才叫通知，一闪就没的那是干扰
-      el.on('mouseenter', function () {
-        for (var j = 0; j < items.length; j++) {
-          if (items[j].el[0] === el[0]) { stopTimer(items[j]); break; }
-        }
-      });
-      el.on('mouseleave', function () {
-        for (var j = 0; j < items.length; j++) {
-          if (items[j].el[0] === el[0]) { armTimer(items[j]); break; }
-        }
-      });
+      bindChrome(el);
       $('.oka-toast-body', el).html(html);
       var rec = { key: key, level: level, html: html, count: 1,
                   el: el, timer: null };
@@ -1570,9 +1581,82 @@
       refreshBar();
     }
 
+    // -----------------------------------------------------------------
+    // v1.6.29 接管原页面自己的通知
+    //
+    // 用户装机反馈：「通知还是会出现很多行，文件列表被通知往下顶」。
+    // 截图里那些是**原页面** GCDWebUploader 自己生成的
+    //     error: Failed retrieving contents of "xxx"
+    // 它们走 #alerts（文档流内），v1.6.28 只搬了我自己那批，原页面的
+    // 照旧堆在顶部、照旧把列表往下顶，而且每条只有一个 × 手动关。
+    //
+    // 做法：在 #alerts 上挂 MutationObserver，原页面每加一条 alert 就
+    // 立刻接管 —— 原页面的逻辑完全不知情（它以为加成功了），但节点
+    // 被搬进浮层，于是自动获得限量 / 同类合并 / 一键清除。
+    //
+    // 为什么用文本做 key 而不是时间戳：同一目录反复加载失败时，
+    // 原页面会生成 N 条一模一样的通知（实测截图里 4 条同文案），
+    // 按文本合并就成一条带 ×N，正是用户想要的。
+    // -----------------------------------------------------------------
+    function adopt(node) {
+      if (!node || node.nodeType !== 1) { return; }
+      var cls = (node.className || '');
+      if (cls.indexOf('alert') < 0) { return; }
+      if (cls.indexOf('oka-toast') >= 0) { return; }   // 我自己的，别接管
+      ensureBox();
+      var $n = $(node);
+      var level = 'info';
+      if (cls.indexOf('alert-danger') >= 0) { level = 'danger'; }
+      else if (cls.indexOf('alert-warning') >= 0) { level = 'warning'; }
+      else if (cls.indexOf('alert-success') >= 0) { level = 'success'; }
+      var text = $n.text().replace(/\s+/g, ' ').trim();
+      var key = 'host|' + level + '|' + text;
+
+      for (var i = 0; i < items.length; i++) {
+        if (items[i].key !== key) { continue; }
+        bump(items[i], items[i].level, items[i].html);
+        $n.remove();                      // 重复的那条节点直接丢掉
+        return;
+      }
+      // 限量：超了先挤掉最早的
+      while (items.length >= MAX) { remove(items[0]); }
+      // 换成浮层的外观：去掉 Bootstrap alert 系列 class（否则双重
+      // padding / 背景色和浮层风格打架），换成 oka-toast 系列。
+      $n.removeClass('alert alert-dismissable alert-danger alert-warning ' +
+                     'alert-success alert-info');
+      $n.find('[data-dismiss="alert"]').remove();   // 原 close 撤掉，用浮层统一的
+      $n.addClass('oka-toast oka-toast-adopted oka-toast-' + level);
+      if ($n.find('.oka-toast-count').length === 0) {
+        $n.prepend('<span class="oka-toast-count" style="display:none"></span>');
+      }
+      bindChrome($n);
+      var rec = { key: key, level: level, html: text, count: 1,
+                  el: $n, timer: null };
+      items.push(rec);
+      $('#oka-toasts .oka-toasts-list').prepend($n);
+      armTimer(rec);
+      refreshBar();
+    }
+
+    function watchHostAlerts() {
+      var box = document.getElementById('alerts');
+      if (!box || typeof MutationObserver === 'undefined') { return; }
+      // 接管前已在容器里的历史通知也一并搬走（本次会话早前产生的）
+      var old = box.querySelectorAll('.alert');
+      for (var i = 0; i < old.length; i++) { adopt(old[i]); }
+      new MutationObserver(function (muts) {
+        for (var i = 0; i < muts.length; i++) {
+          var added = muts[i].addedNodes;
+          for (var j = 0; j < added.length; j++) { adopt(added[j]); }
+        }
+      }).observe(box, { childList: true });
+    }
+
     return {
       add: add,
       clear: clear,
+      adopt: adopt,
+      watchHostAlerts: watchHostAlerts,
       // 默认 key = level + html：同一句话重复出现时合并成 ×N，
       // 不同内容各自成条（避免把不同错误糊成一条）。
       show: function (level, html, key) {
@@ -2528,6 +2612,12 @@
 
       bindSelection();
       renderTasks();
+      // v1.6.29：接管原页面自己的通知。用户装机反馈截图显示顶部堆了 4 条
+      //   error: Failed retrieving contents of "..." —— 那些是 GCDWebUploader
+      //   原版生成的，走 #alerts（文档流），v1.6.28 只搬了我自己那批。
+      //   这里挂上接管，原页面逻辑不知情，但节点被搬进浮层，
+      //   自动获得限量 / 同类合并（截图里同文案重复 4 次 → 合并成 ×4）/ 一键清除。
+      if (typeof OkaToast !== 'undefined') { OkaToast.watchHostAlerts(); }
     } catch (e) {
       // v1.6.28：原先是 $('.container').prepend(alert) —— 每次初始化失败都
       // 往文档流顶部加一条、没有 close、不清空，反复失败就能堆成一串。
