@@ -1377,7 +1377,7 @@
   var HTML_HIST_BTN = [
     '<button type="button" id="oka-hist-btn" title="查看通知历史">',
     '  <span class="oka-hist-icon">&#9873;</span>',
-    '  <span class="oka-hist-badge" id="oka-hist-badge" style="display:none">0</span>',
+    // v1.6.33：.oka-hist-badge（未读小红点）已撤，用户明确不需要,
     '</button>'
   ].join('\n');
 
@@ -1424,7 +1424,9 @@
   var tasks = [];
   var running = false;
   var cancelled = false;
-  var tasksExpanded = false;   // 明细区默认折叠，只有用户主动点「展开」才显示
+  // v1.6.33：用户装机反馈截图显示默认是折叠的，要求默认展开。
+  //   明细一眼可见，不用每次多戳一下「展开」。
+  var tasksExpanded = true;
   var batchBase = '/';   // 本批次目标根目录：用户中途切换目录后重试仍回原处
 
   function tasksVisible(v) { $('#oka-tasks-wrap').toggle(!!v); }
@@ -1713,7 +1715,14 @@
         at: p(t.getHours()) + ':' + p(t.getMinutes()) + ':' + p(t.getSeconds())
       });
       while (history.length > HIST_MAX) { history.pop(); }
+      // v1.6.33：面板开着就顺手重渲染，不另起 setInterval ——
+      //   跟着 pushHist 走是「有变化才刷」；起轮询等于把渲染频率与通知
+      //   频率解耦，平白多一个定时器。
+      //   （用户反馈：之前只在打开那一刻渲染一次，之后新通知进来面板不动，
+      //     必须关掉再开才更新。）
       renderHistBadge();
+      var w = document.getElementById('oka-hist-wrap');
+      if (w && w.style.display !== 'none') { renderHistList(); }
     }
 
     return {
@@ -1722,7 +1731,7 @@
       adopt: adopt,
       watchHostAlerts: watchHostAlerts,
       hist: function () { return history.slice(); },
-      histClear: function () { history = []; renderHistBadge(); },
+      histClear: function () { history = []; },
       // 默认 key = level + html：同一句话重复出现时合并成 ×N，
       // 不同内容各自成条（避免把不同错误糊成一条）。
       show: function (level, html, key) {
@@ -1741,18 +1750,9 @@
   // 徽标显示的是**未读条数**——只看过一眼就清零，不是历史总条数；
   // 总条数在面板标题下由列表本身呈现。
   // ---------------------------------------------------------------------
-  var gHistUnread = 0;
-
-  function renderHistBadge() {
-    var b = document.getElementById('oka-hist-badge');
-    if (!b) { return; }
-    if (gHistUnread > 0) {
-      b.textContent = gHistUnread > 99 ? '99+' : String(gHistUnread);
-      b.style.display = '';
-    } else {
-      b.style.display = 'none';
-    }
-  }
+  // v1.6.33：未读小红点整套撤掉 —— 用户明确「不需要」。
+  //   只保留打开即刷新（toggleHist 里已有 renderHistList）。
+  function renderHistBadge() { /* 不再有徽标，占位保持调用点不动 */ }
 
   function renderHistList() {
     var box = document.querySelector('#oka-hist-wrap .oka-hist-list');
@@ -1783,26 +1783,15 @@
     w.style.display = show ? '' : 'none';
     if (show) {
       renderHistList();
-      gHistUnread = 0;          // 打开即视为已读
-      renderHistBadge();
     }
   }
 
   function installHistUI() {
     if (document.getElementById('oka-hist-btn')) { return; }
-    // OkaToast 的 pushHist 在模块内部，徽标要等它推了才知道有几条未读 ——
-    // 这里挂一个轻量轮询（只读 length，不重算任何东西）。
+    // v1.6.33：小红点撤掉后，这里不再需要未读轮询。
+    //   实时刷新由 pushHist 内部「面板开着就重渲染」负责（见那里注释）。
     installHistBtn();
     installHistPanel();
-    setInterval(function () {
-      if (document.getElementById('oka-hist-wrap') &&
-          document.getElementById('oka-hist-wrap').style.display !== 'none') { return; }
-      var n = OkaToast.hist().length;
-      if (n > gHistUnread) {
-        gHistUnread = n;
-        renderHistBadge();
-      }
-    }, 1000);
   }
 
   function installHistBtn() {
@@ -1833,8 +1822,6 @@
       if (t.className.indexOf('oka-hist-close') >= 0) { toggleHist(false); }
       if (t.className.indexOf('oka-hist-clear') >= 0) {
         OkaToast.histClear();
-        gHistUnread = 0;
-        renderHistBadge();
         renderHistList();
       }
     });

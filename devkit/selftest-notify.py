@@ -96,9 +96,6 @@ CASES = [
      "      /* 无上限 */"),
     ("N12 bump 里不记历史", JS,
      "      pushHist(level, html, it.count);", "      /* 不记 */"),
-    ("N12 打开面板不清零未读", JS,
-     "      gHistUnread = 0;          // 打开即视为已读", "      /* 不清零 */"),
-
     # ---- N13 上传卡片完成即隐藏 ----
     ("N13 finish 不隐藏卡片", JS,
      '      renderTasks();\n      tasksVisible(false);',
@@ -109,6 +106,14 @@ CASES = [
     ("N13 重试前不唤出卡片", JS,
      '    tasksVisible(true);\n    retryFailed();',
      '    /* 不唤出 */\n    retryFailed();' ),
+
+    # ---- N14 v1.6.33 ----
+    ("N14 任务明细默认改回折叠", JS,
+     '  var tasksExpanded = true;',
+     '  var tasksExpanded = false;'),
+    ("N14 历史面板不再实时刷新", JS,
+     "      renderHistBadge();\n      var w = document.getElementById('oka-hist-wrap');\n      if (w && w.style.display !== 'none') { renderHistList(); }",
+     "      renderHistBadge();\n      var w = document.getElementById('oka-hist-wrap');\n      if (w && w.style.display !== 'none') { /* 不刷 */ }"),
 
     ("N8 空容器常驻", JS,
      "      $('#oka-toasts').toggle(items.length > 0);",

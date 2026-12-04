@@ -23,3 +23,6 @@ Tweak.xm.bak*
 # 系统
 .DS_Store
 Thumbs.db
+# 本地备份文件，不进仓库（v1.6.33 发现 git add -A 把它们带进来了）
+*.bak-*
+*.bak

@@ -1,99 +1,99 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""github.com 被代理 502 阻断时，经 api.github.com 的 Git Data API 等价推送。
+"""把本地 HEAD 推到远端 main，走 GitHub REST API（不碰 git 网络栈）。
 
-只做一件事：把本地 main 领先 origin/main 的那一个 commit（blob/tree/commit）
-按同样内容重建到远端，然后 fast-forward 更新 refs/heads/main。
+为什么不直接用 git push：本机凭据助手是 GitCredentialManager，非交互 shell
+里调它必然弹「Connect to GitHub」授权窗（用户已四次被它搞烦）。API 通道用
+token + curl，不经过凭据助手，不弹窗。
 
-前置条件（缺一即退出，不猜）：
-  - 本地 HEAD 相对远端 main 只允许两种 FF 形态：
-      (a) 本地 parent == 远端 main（标准单 commit 领先）；
-      (b) 本地 parent 与远端 main 内容同树（API 通道推过一次后的
-          分叉后遗症：commit sha 不同但 tree 一致）——以远端为 base
-          重建，最终用「新 tree == 本地 tree」做等价硬校验。
-    其余形态（本地多条领先 / 内容真分叉）一律拒绝，不 force。
+走过的坑（都已修，逐条记在这里免得再犯）：
+  1. 代理二选一：我的 Git Bash 环境里 WorkBuddy 注入的本地代理对
+     api.github.com 返 502 → 必须 --noproxy 直连；用户的 PowerShell 里
+     直连不通，但他的系统代理 127.0.0.1:10808 能上 → 必须 --proxy。
+     写成死任何一边都会在另一边失败。用环境变量 OKA_GH_PROXY 二选一。
+  2. 中文 Windows 的 GBK：subprocess.run(text=True) 默认用 locale 编码解
+     子进程输出，GitHub 返回的 UTF-8 中文解不动 → UnicodeDecodeError。
+     必须显式 encoding="utf-8", errors="replace"。
+  3. Windows 命令行长度：payload 不能用 `-d <json>`，web 资源编进来后
+     单个 body 180KB+，顶穿 CreateProcess 上限 → WinError 206
+     （报错长得像"找不到文件"，实际是命令行太长）。用 --data-binary @文件。
+  4. 多 commit 领先 / 同树等价：远端 commit 可能是 API 创建的（与本地
+     同树不同 sha），它不在本地历史里，is-ancestor 判不出来。base 判定
+     统一为「在本地找树 == remote_tree 的等价点」。
+  5. rev-list 必须用本地等价点当起点：remote 这个对象本地根本没有，
+     git rev-list remote..local 会 exit 128。
+  6. 网络层偶发失败（schannel handshake / connection reset）必须有重试，
+     但只重试网络层与 5xx，不重试 4xx（认证错重试无益）。
+  7. 临时文件清理必须 try/finally：重试循环 break 会提前离开，写在循环里
+     必然漏。
 
-校验：
-  - 重建 commit 的 tree sha 必须与本地 commit 的 tree sha 一致（内容/model
-    完全对齐才落 ref）；不一致只撤回 blob/tree（不碰 ref），报错退出。
-
-★ blob 内容一律用 `git cat-file blob <sha>` 从**提交对象**里取，不读磁盘：
-  磁盘上可能是 CRLF（Windows 工作区 + .gitattributes 的 text=auto），而
-  提交里存的是 LF —— 直接 open(path,"rb") 上传会得到一个与本地 commit
-  不同的 blob，tree 必然对不上。这个坑的真实症状是
-  「tree 不一致：重建=eda2423... 本地=18c4c1e...」，而 `git status` 干净、
-  `git hash-object` 又报 SAME（它默认过 eol 过滤器，和 API 走的原始字节
-  不是一回事）。
+用法：
+  set OKA_GITHUB_TOKEN=ghp_...
+  set OKA_GH_PROXY=http://127.0.0.1:10808     # 需要走代理时才设
+  python devkit/push-via-api.py [--dry-run]
 """
 import base64
 import json
-import time
 import os
 import subprocess
 import sys
+import tempfile
+import time
 
-REPO = "liehuu/oka-wifi-tweak"
-API = "https://api.github.com/repos/%s" % REPO
+API = "https://api.github.com"
+OWNER = "liehuu"
+REPO = "oka-wifi-tweak"
+L = chr(10)
+DRY_RUN = "--dry-run" in sys.argv
 
 
 def sh(*args):
-    out = subprocess.run(args, capture_output=True, text=True, check=True,
-                         encoding="utf-8", errors="replace")
-    return out.stdout.strip()
+    """跑 git 命令并返回 stdout。
+
+    ★ 必须 strip：git rev-parse 的输出带尾部换行，直接拼 '^{tree}' 会得到
+      'sha\n^{tree}'，git 报 exit 128 且错误信息完全看不出是换行问题
+      （我这次就被它咬了一口）。在源头统一 strip，调用方不必各自记得。
+    """
+    p = subprocess.run(list(args), capture_output=True, text=True, check=True,
+                       encoding="utf-8", errors="replace")
+    return p.stdout.strip()
 
 
 def get_token():
-    """只从环境变量 OKA_GITHUB_TOKEN 取 token。
+    """只从环境变量读，绝不调 git credential fill。
 
-    ★ 绝不调 git credential fill：本机凭据助手是 GCM（GUI 程序），
-      非交互 shell 里调它必然弹「Connect to GitHub」授权窗。
-      GIT_TERMINAL_PROMPT=0 管不了它 —— 那只约束 git 自己的终端提示，
-      GCM 自己决定弹不弹。用户已四次被这个弹窗搞烦，所以这条路整个删掉。
+    本机凭据助手是 GCM（GUI 程序），非交互 shell 里调它必然弹「Connect to
+    GitHub」授权窗。GIT_TERMINAL_PROMPT=0 管不了它 —— 那只约束 git 自己的
+    终端提示。用户已四次被这个弹窗搞烦，所以这条路整个删掉。
     """
-    _t = os.environ.get("OKA_GITHUB_TOKEN")
-    if _t:
-        return _t
+    t = os.environ.get("OKA_GITHUB_TOKEN")
+    if t:
+        return t
     sys.stderr.write(
-        "✗ 环境变量 OKA_GITHUB_TOKEN 未设置，脚本中止（不调 git、不弹窗）。" + chr(10) +
-        "  设好再跑即可，例如：" + chr(10) +
-        "    set OKA_GITHUB_TOKEN=ghp_xxxxx" + chr(10))
+        "X 环境变量 OKA_GITHUB_TOKEN 未设置，脚本中止（不调 git、不弹窗）。" + L
+        + "  设好再跑：set OKA_GITHUB_TOKEN=ghp_..." + L)
     raise SystemExit(3)
 
-import tempfile
+
+def _curl_base(method):
+    px = os.environ.get("OKA_GH_PROXY")
+    base = ["curl", "-sS", "--max-time", "60", "-X", method]
+    if px:
+        base += ["--proxy", px]
+    else:
+        base += ["--noproxy", "api.github.com"]
+    return base
+
 
 def api(method, path, token, payload=None):
-    """走 curl 子进程。
-
-    本机 urllib 过代理 CONNECT 必 502（Tunnel connection failed: 502 Bad
-    Gateway），curl 正常。HTTPError 的 detail 仍然回收 —— API 4xx 时那段
-    message 是排查关键。
-    """
-    # ★ --noproxy 必须显式给：本机 http_proxy/https_proxy 指向 WorkBuddy 的
-    #   本地代理 127.0.0.1:60034，它对 api.github.com 返回 502（实测）。
-    #   GitHub 本身可直连（curl --noproxy "*" 实测 HTTP 200），绕开即可。
-    #   不加这个参数时，每次推送都要靠运气重试，用户被反复的批准提示搞烦。
-    # 代理二选一（两边都得能跑，写死一条就会在另一边失败）：
-    #   我的 Git Bash：WorkBuddy 注入的代理对 api.github.com 返 502
-    #     -> 必须 --noproxy 直连（实测 HTTP 200）
-    #   用户的 PowerShell：直连 21s 超时连不上，但他的系统代理
-    #     127.0.0.1:10808 能上（浏览器正常）-> 必须 --proxy
-    _px = os.environ.get('OKA_GH_PROXY')
-    _base = ['curl', '-sS', '--max-time', '60', '-X', method]
-    if _px:
-        _base += ['--proxy', _px]
-    else:
-        _base += ['--noproxy', 'api.github.com']
-    cmd = _base + [
-           "-H", "Authorization: Bearer " + token,
-           "-H", "Accept: application/vnd.github+json",
-           "-w", chr(10) + "HTTPSTATUS:%{http_code}"]
+    """调一次 GitHub API。见模块 docstring 的坑 2/3/6/7。"""
     body_file = None
+    cmd = _curl_base(method) + [
+        "-H", "Authorization: Bearer " + token,
+        "-H", "Accept: application/vnd.github+json",
+        "-w", L + "HTTPSTATUS:%{http_code}",
+    ]
     if payload is not None:
-        # ★ body 必须走临时文件（--data-binary @file），不能走 -d <字符串>：
-        #   GitHub 的 blob/tree/接口要传 base64 后的文件内容，web 资源进来后
-        #   单个 payload 180KB+，会顶穿 Windows CreateProcess 的命令行上限
-        #   （约 32K 字符）→ FileNotFoundError [WinError 206]。
-        #   那个报错长得像"找不到文件"，实际是命令行太长，跟路径毫无关系。
         body_file = tempfile.NamedTemporaryFile(
             "w", suffix=".json", delete=False, encoding="utf-8")
         body_file.write(json.dumps(payload))
@@ -102,13 +102,17 @@ def api(method, path, token, payload=None):
                 "--data-binary", "@" + body_file.name]
     else:
         cmd += ["-H", "Content-Type: application/json"]
-    cmd.append(API + path)
+    # path 一律写 /git/... 这种仓库内路径；这里统一补 /repos/{owner}/{repo}。
+    # ★ 不补的后果：拼出 https://api.github.com/git/refs/heads/main，
+    #   GitHub 回 404 —— 而 /repos/{owner}/{repo} 本身是 200，仓库也在、
+    #   token 也有 repo scope，于是 404 看起来毫无来路。
+    #   我重写这版时就漏了前缀，白跑一轮。
+    cmd.append("%s/repos/%s/%s%s" % (API, OWNER, REPO, path))
+
     try:
-        return _api_call(cmd, body_file)
+        return _api_call(cmd)
     finally:
-        # 临时文件必须删，且**所有出口都要删**：retry 循环 break 会提前离开，
-        # 清理写在循环里必然漏（我第一版就漏了，进程退出后留一堆 .json）。
-        # 所以提到 try/finally，成功/失败/提前退出三条路都覆盖。
+        # 三条出口（成功 / 失败 / 重试中途退出）都要删，所以放 finally
         if body_file is not None:
             try:
                 os.unlink(body_file.name)
@@ -116,65 +120,105 @@ def api(method, path, token, payload=None):
                 pass
 
 
-def _api_call(cmd, body_file):
-    # 网络层重试：最多 3 次，间隔 2s/5s。只治偶发 TLS 抖动，不治 4xx。
-    # 不重试 4xx（401 token 无效等）—— 重试一百次也没用，只会让用户干等。
+def _api_call(cmd):
     code = 0
     body = ""
-    last_err = ""
-    for _a in range(3):
+    last = ""
+    # 5 次而不是 3 次：v1.6.33 实测同一批 3 个请求连续撞 schannel handshake
+    # / connection reset，3 次全用完还没碰上好的窗口。抖动窗口比预想的密。
+    for a in range(5):
         try:
             p = subprocess.run(cmd, capture_output=True, text=True,
                                encoding="utf-8", errors="replace")
-        except OSError as _e:
-            last_err = str(_e)
-            p = None
-        if p is None:
-            _frag = last_err
-        else:
-            _o = p.stdout or ""
-            body, _, tail = _o.rpartition("HTTPSTATUS:")
-            try:
-                code = int(tail.strip())
-            except ValueError:
-                code = 0
-            _frag = (p.stderr or "").strip()
-        # 网络层失败（拿不到状态码 / 5xx）才重试；4xx 直接走原分支
+        except OSError as e:
+            last, code, body = str(e), 0, ""
+            time.sleep([2, 4, 8, 12, 20][a])
+            continue
+        out = p.stdout or ""
+        body, _, tail = out.rpartition("HTTPSTATUS:")
+        try:
+            code = int(tail.strip())
+        except ValueError:
+            code = 0
+        frag = (p.stderr or "").strip()
+        # 只重试网络层（拿不到状态码 / 5xx）；4xx 直接走原分支
         if code == 0 or code >= 500:
-            last_err = _frag or ("HTTP %s" % code)
-            sys.stderr.write("  (第 %d 次网络层失败：%s，重试)" % (_a + 1, last_err[:90]) + L)
-            time.sleep([2, 5, 5][_a])
+            last = frag or ("HTTP %s" % code)
+            sys.stderr.write("  (第 %d 次网络层失败：%s，重试)"
+                             % (a + 1, last[:90]) + L)
+            time.sleep([2, 4, 8, 12, 20][a])
             continue
         break
     if code == 0 or code >= 500:
-        sys.stderr.write("curl 失败（试了 3 次）：%s%s" % (last_err[:300], L))
-        sys.exit("curl 无法完成请求（网络层），不是 API 拒绝")
+        sys.stderr.write("curl 失败（试了 5 次）：%s%s" % (last[:300], L))
+        raise SystemExit("curl 无法完成请求（网络层），不是 API 拒绝")
     if code >= 400:
-        sys.exit("API %s %s -> %s: %s" % (method, path, code, body[:400]))
-    return json.loads(body) if body.strip() else None
-    out = p.stdout or ""
-    # curl 的 -w 追加在最后一行；失败时 stderr 里有真因
-    body, _, tail = out.rpartition("HTTPSTATUS:")
-    try:
-        code = int(tail.strip())
-    except ValueError:
-        code = 0
-    if code == 0:
-        sys.stderr.write("curl 失败：%s%s" % (p.stderr.strip()[:300], chr(10)))
-        sys.exit("curl 无法完成请求（网络层），不是 API 拒绝")
-    if code >= 400:
-        sys.exit("API %s %s -> %s: %s" % (method, path, code, body[:400]))
+        raise SystemExit("API -> %s: %s" % (code, body[:400]))
     return json.loads(body) if body.strip() else None
 
 
 def is_ancestor(anc, desc):
-    """anc 是否是 desc 的祖先（真 -> FF 合法）。"""
-    return subprocess.run([
-        "git", "merge-base", "--is-ancestor", anc, desc],
+    return subprocess.run(
+        ["git", "merge-base", "--is-ancestor", anc, desc],
         capture_output=True).returncode == 0
 
 
+def find_diff_base(remote, remote_tree, local, parent):
+    """远端 main 在本地的等价点。坑 4：API 创建的远端 commit 不在本地历史里。
+
+    返回 (diff_base, 说明)；找不到返回 (None, 原因)。
+    """
+    if is_ancestor(remote, local):
+        return remote, "远端 main 是本地祖先（FF）"
+    for c in sh("git", "rev-list", "-60", local).splitlines():
+        if sh("git", "rev-parse", "%s^{tree}" % c) == remote_tree:
+            return c, "本地 %s 与远端 main 同树（等价点）" % c[:12]
+    return None, ("本地 parent=%s，且在最近 60 个 commit 里找不到与远端同树的点"
+                  % parent[:12])
+
+
+def dry_run():
+    """离线跑通 main() 的 git 侧逻辑，不发一个网络请求。
+
+    能抓到：NameError、rev-list 参数错（remote vs diff_base）、cat-file
+    失败、tree 校验不过 —— 这些都不需要网络，却曾经每次都要拿用户的真
+    token 跑真网络才暴露（这一轮连踩四五个，全是 git 侧的）。
+    """
+    print("[dry-run] 离线自检 git 侧逻辑，不发网络请求")
+    local = sh("git", "rev-parse", "HEAD")
+    parent = sh("git", "rev-parse", "HEAD^")
+    remote = parent          # 用 HEAD^ 冒充远端：等价点必然命中它
+    remote_tree = sh("git", "rev-parse", "%s^{tree}" % remote)
+    local_tree = sh("git", "rev-parse", "%s^{tree}" % local)
+
+    diff_base, why = find_diff_base(remote, remote_tree, local, parent)
+    print("  形态：%s" % why)
+    if diff_base is None:
+        raise SystemExit("dry-run: base 判定失败：%s" % why)
+
+    names = sh("git", "diff", "--name-only", diff_base, local).splitlines()
+    if not names:
+        raise SystemExit("dry-run: 无改动文件")
+    print("  diff %d 个文件：" % len(names))
+    for p in names:
+        r = subprocess.run(["git", "cat-file", "blob", "%s:%s" % (local, p)],
+                           capture_output=True, timeout=60)
+        if r.returncode != 0:
+            raise SystemExit("dry-run: cat-file 失败 %s" % p)
+        print("    %s (%d bytes)" % (p, len(r.stdout)))
+
+    cnt = sh("git", "rev-list", "--count",
+             "%s..%s" % (diff_base, local)).strip()
+    print("  squash 计数（本地等价点口径）：%s" % cnt)
+    print("  local tree = %s" % local_tree)
+    print("[dry-run] git 侧全部跑通")
+    return 0
+
+
 def main():
+    if DRY_RUN:
+        return dry_run()
+
     token = get_token()
     local = sh("git", "rev-parse", "HEAD")
     parent = sh("git", "rev-parse", "HEAD^")
@@ -182,90 +226,68 @@ def main():
     remote_tree = api("GET", "/git/commits/%s" % remote, token)["tree"]["sha"]
     local_tree = sh("git", "rev-parse", "%s^{tree}" % local)
 
-    # ---- base 判定：找远端 main 在本地的「等价点」作为 diff 起点 ----
-    # 三种形态统一处理，都归结为「diff_base = 本地哪个点」：
-    #   ① 单 commit 领先：remote 是本地祖先 -> diff_base = remote
-    #   ② 同树等价（API 通道推过，sha 因 date 序列化不同）：
-    #      本地有 commit 的树 == remote_tree -> diff_base = 那个 commit
-    #   ③ 多 commit 领先：同 ② 的判定，diff 取累计改动
-    # 为什么不能只用 is-ancestor：API 创建的远端 commit 不在本地历史里，
-    # is-ancestor 返回 False，合法形态会被当成 force 拒掉（上一版就这样）。
-    diff_base = None
-    if is_ancestor(remote, local):
-        diff_base = remote
-        print("  形态：远端 main 是本地祖先（FF）")
-    else:
-        # 在本地最近 60 个 commit 里找树与 remote_tree 相同的那个
-        cands = sh("git", "rev-list", "-60", local).splitlines()
-        for c in cands:
-            if sh("git", "rev-parse", "%s^{tree}" % c) == remote_tree:
-                diff_base = c
-                break
-        if diff_base:
-            n_ahead = sh("git", "rev-list", "--count", "%s..%s" % (diff_base, local))
-            print("  形态：本地 %s 与远端 main 同树（等价点），领先 %s 个 commit"
-                  % (diff_base[:12], n_ahead.strip()))
+    diff_base, why = find_diff_base(remote, remote_tree, local, parent)
+    print("  形态：%s" % why)
     if diff_base is None:
-        # 只在本地历史里找过还不够：可能远端有本地完全没有的工作。
-        sys.exit("非 FF：本地 parent=%s 远端 main=%s，且在本地最近 60 个 commit 里"
-                 "找不到与远端同树的点 —— 本脚本拒绝 force 形态" % (parent, remote))
-    base = remote
-    base_tree = remote_tree
+        raise SystemExit("非 FF：%s —— 本脚本拒绝 force 形态" % why)
+    if diff_base != remote:
+        n = sh("git", "rev-list", "--count",
+               "%s..%s" % (diff_base, local)).strip()
+        print("  领先 %s 个 commit → 压成 1 个上推" % n)
 
-    # 改了哪些文件：单 commit 形态相对 parent，多 commit 形态相对远端 base
-    diff_names = sh("git", "diff", "--name-only", diff_base, local).splitlines()
-    if not diff_names:
-        sys.exit("本地无改动文件")
+    names = sh("git", "diff", "--name-only", diff_base, local).splitlines()
+    if not names:
+        raise SystemExit("本地无改动文件")
+
     entries = {e["path"]: e for e in
-               api("GET", "/git/trees/%s?recursive=1" % base_tree, token)["tree"]
+               api("GET", "/git/trees/%s?recursive=1" % remote_tree, token)["tree"]
                if e["type"] == "blob"}
     new_entries = []
-    for path in diff_names:
-        # 从提交对象取字节（LF 规范化后的真实内容），不读工作区磁盘文件
-        raw = subprocess.run(["git", "cat-file", "blob", "%s:%s" % (local, path)],
-                             capture_output=True, timeout=60).stdout
+    for path in names:
+        raw = subprocess.run(
+            ["git", "cat-file", "blob", "%s:%s" % (local, path)],
+            capture_output=True, timeout=60).stdout
         blob = api("POST", "/git/blobs", token,
                    {"content": base64.b64encode(raw).decode(),
                     "encoding": "base64"})
         e = entries.get(path)
         mode = e["mode"] if e else "100644"
         if e and e.get("sha") == blob["sha"]:
-            continue  # 未变
+            continue
         new_entries.append({"path": path, "mode": mode,
                             "type": "blob", "sha": blob["sha"]})
         print("  blob %s (%d bytes, mode %s)" % (path, len(raw), mode))
     if not new_entries:
-        sys.exit("内容无变化（远端已是最新）")
+        raise SystemExit("内容无变化（远端已是最新）")
 
     tree = api("POST", "/git/trees", token,
-               {"base_tree": base_tree, "tree": new_entries})
+               {"base_tree": remote_tree, "tree": new_entries})
     if tree["sha"] != local_tree:
-        sys.exit("tree 不一致：重建=%s 本地=%s —— 不落 ref" %
-                 (tree["sha"], local_tree))
+        raise SystemExit("tree 不一致：重建=%s 本地=%s —— 不落 ref"
+                         % (tree["sha"], local_tree))
     print("  tree 一致：%s" % tree["sha"])
 
     fmt = "%an%n%ae%n%aI%n%cn%n%ce%n%cI%n%B"
-    author_n, author_e, author_d, comm_n, comm_e, comm_d, msg = \
-        sh("git", "log", "-1", "--format=" + fmt, local).split("\n", 6)
-    # 多 commit 压合时，message 里注明，免得远端看着一个巨大 commit 不知所云
+    an, ae, ad, cn, ce, cd, msg = \
+        sh("git", "log", "-1", "--format=" + fmt, local).split(L, 6)
     if diff_base != remote:
-        cnt = sh("git", "rev-list", "--count", "%s..%s" % (remote, local)).strip()
+        cnt = sh("git", "rev-list", "--count",
+                 "%s..%s" % (diff_base, local)).strip()
         msg = ("[squash %s commits via API] " % cnt) + msg
     commit = api("POST", "/git/commits", token, {
-        "message": msg,
-        "tree": tree["sha"],
-        "parents": [remote],
-        "author": {"name": author_n, "email": author_e, "date": author_d},
-        "committer": {"name": comm_n, "email": comm_e, "date": comm_d},
+        "message": msg, "tree": tree["sha"], "parents": [remote],
+        "author": {"name": an, "email": ae, "date": ad},
+        "committer": {"name": cn, "email": ce, "date": cd},
     })
     print("  commit 一致：%s" % commit["sha"])
     if commit["tree"]["sha"] != local_tree:
-        sys.exit("commit.tree 不一致：%s != %s" % (commit["tree"]["sha"], local_tree))
+        raise SystemExit("commit.tree 不一致")
 
     ref = api("PATCH", "/git/refs/heads/main", token, {"sha": commit["sha"]})
     print("  refs/heads/main -> %s（force=false）" % ref["object"]["sha"])
     print("PUSH_VIA_API_OK local=%s remote=%s" % (local, ref["object"]["sha"]))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main() or 0)

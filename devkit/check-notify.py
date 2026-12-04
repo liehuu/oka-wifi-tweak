@@ -267,15 +267,30 @@ def main():
     if _ap is not None and "pushHist" not in _ap:
         fails.append("N12 js: adopt() 里没记历史 —— 接管过来的原页面通知"
                      "不会进历史")
-    # 未读徽标 + 打开即已读
-    if "oka-hist-badge" not in code:
-        fails.append("N12 js: 缺未读徽标 —— 用户不知道有历史可看")
-    _th = _fn(code, "function toggleHist(")
-    if _th is None:
-        fails.append("N12 js: 找不到 toggleHist() 函数体")
-    elif "gHistUnread = 0" not in _th:
-        fails.append("N12 js: 打开历史面板没有清零未读 —— 徽标数字只涨不消，"
-                     "很快就失去提示意义")
+    # ---- N14 v1.6.33 三项用户反馈 ----
+    # ① 上传任务卡片默认展开（装机反馈截图：默认折叠，要求默认展开）
+    if "var tasksExpanded = true;" not in code:
+        fails.append("N14 js: tasksExpanded 不是 true —— 上传任务明细默认还是折叠的，"
+                     "用户装机反馈明确要求默认展开")
+    # ② 通知历史不要有未读小红点（用户明确：不需要）
+    #    N12 里「必须有徽标 / 必须清零」那两条判据已随之删除 —— 它们与这条
+    #    直接矛盾，留着会自己打自己。
+    if "oka-hist-badge" in code:
+        fails.append("N14 js: 又出现 oka-hist-badge —— 用户明确说不要小红点，"
+                     "删掉的东西不许回来")
+    if "gHistUnread" in code:
+        fails.append("N14 js: 又出现 gHistUnread 未读计数 —— 同上，整套撤掉的东西")
+    # ③ 面板打开时要实时刷新（用户反馈：必须关掉再开才更新）
+    _ph = _fn(code, "function pushHist(")
+    if _ph is None:
+        fails.append("N14 js: 找不到 pushHist() 函数体")
+    elif "renderHistList()" not in _ph:
+        fails.append("N14 js: pushHist() 里没有 renderHistList() —— 通知历史面板"
+                     "打开时不会实时刷新，用户必须关掉再开才看得到新通知")
+    # 不许用 setInterval 绕回来：那会把渲染频率与通知频率解耦
+    if "OkaToast.hist().length" in code:
+        fails.append("N14 js: 又冒出未读轮询（hist().length）—— 小红点已撤，"
+                     "这个轮询没有存在意义")
 
     # ---- N13 v1.6.32 上传卡片完成即隐藏 ----
     # 用户装机反馈：「上传任务的卡片，我想让他在任务完成后就不见，如果有失败，

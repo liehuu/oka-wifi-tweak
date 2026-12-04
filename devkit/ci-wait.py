@@ -76,7 +76,9 @@ def api(path, tok):
             except ValueError:
                 pass
         if p.stderr.strip():
-            sys.stderr.write("  (curl stderr: %s)" % p.stderr.strip()[:120] + chr(10))
+            sys.stderr.write("  (第 %d 次：rc=%s stdout=%dB stderr=%s)" % (
+                attempt + 1, p.returncode, len(p.stdout or ""),
+                (p.stderr or "").strip()[:120]) + chr(10))
         if attempt < 2:
             time.sleep(5)
     return None

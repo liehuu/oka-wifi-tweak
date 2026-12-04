@@ -563,20 +563,8 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
 }
 #oka-hist-btn:hover { background: #f4f8fc; color: #23486e; }
 #oka-hist-btn .oka-hist-icon { display: block; line-height: 36px; }
-#oka-hist-btn .oka-hist-badge {
-  position: absolute;
-  top: -3px;
-  right: -3px;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: 8px;
-  background: #c0392b;
-  color: #fff;
-  font-size: 10px;
-  line-height: 16px;
-  text-align: center;
-}
+/* v1.6.33：.oka-hist-badge（未读小红点）整套撤掉 —— 用户明确不需要。
+   HTML 里的 span 一并移除（见 oka-wifi.js 的 HTML_HIST_BTN）。 */
 #oka-hist-wrap {
   position: fixed;
   right: 14px;
