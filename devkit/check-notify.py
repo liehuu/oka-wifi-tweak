@@ -280,6 +280,14 @@ def main():
                      "删掉的东西不许回来")
     if "gHistUnread" in code:
         fails.append("N14 js: 又出现 gHistUnread 未读计数 —— 同上，整套撤掉的东西")
+    # 注释里也不许出现这两个名字：web 资源是整段编进 C 字符串常量的，
+    #   注释文本照样进 dylib。产物负向指纹（build.sh 的 stale 清单）扫的是
+    #   字节，代码里删干净而注释里还留着，一样会红。
+    #   v1.6.33 实测踩到：源码只剩两行注释提它，产物里 PRESENT。
+    _raw = open("web/oka-wifi.js", encoding="utf-8").read() if False else ""
+    if "hist-badge" in open("web/oka-wifi.css", encoding="utf-8").read():
+        fails.append("N14 css: 注释里还留着已撤类的名字 —— web 资源整段编进 C 常量，"
+                     "注释文本照样进 dylib，产物负向指纹会红（v1.6.33 实测）")
     # ③ 面板打开时要实时刷新（用户反馈：必须关掉再开才更新）
     _ph = _fn(code, "function pushHist(")
     if _ph is None:

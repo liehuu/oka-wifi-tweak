@@ -1377,7 +1377,7 @@
   var HTML_HIST_BTN = [
     '<button type="button" id="oka-hist-btn" title="查看通知历史">',
     '  <span class="oka-hist-icon">&#9873;</span>',
-    // v1.6.33：.oka-hist-badge（未读小红点）已撤，用户明确不需要,
+    // v1.6.33：未读小红点（徽标 span）已撤，用户明确不需要,
     '</button>'
   ].join('\n');
 
