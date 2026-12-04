@@ -69,9 +69,25 @@ def get_token():
     t = os.environ.get("OKA_GITHUB_TOKEN")
     if t:
         return t
+    # setx 只对之后新启的进程生效，已开着的终端及其子进程读不到。
+    # 所以回落读注册表 User 级 —— 这样用户 setx 一次，脚本在哪里都能用，
+    # 不必每次重开终端。用 powershell 只读一个变量、不动网络、不弹窗。
+    try:
+        p = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "[Environment]::GetEnvironmentVariable('OKA_GITHUB_TOKEN','User')"],
+            capture_output=True, text=True, timeout=60,
+            encoding="utf-8", errors="replace")
+        t = (p.stdout or "").strip()
+    except (OSError, subprocess.SubprocessError):
+        t = ""
+    if t:
+        sys.stderr.write("（token 取自注册表 User 级环境变量）" + L)
+        return t
     sys.stderr.write(
-        "X 环境变量 OKA_GITHUB_TOKEN 未设置，脚本中止（不调 git、不弹窗）。" + L
-        + "  设好再跑：set OKA_GITHUB_TOKEN=ghp_..." + L)
+        "X 取不到 token：环境变量没有，注册表 User 级也没有。" + L
+        + "  配一次即可：setx OKA_GITHUB_TOKEN ghp_..." + L
+        + "  （setx 后需重开终端；本脚本已会自动读注册表，不必重开）" + L)
     raise SystemExit(3)
 
 
