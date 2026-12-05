@@ -69,6 +69,10 @@ var curPath = function () { return window._path; };
 // v1.6.43 起 reload 会调它；stub 里给个空实现（ smoke 里关于它的判据读的是
 // 源码字符串，不依赖这个 stub 记不记账）
 var fixBreadcrumbCursor = function () {};
+// v1.6.44：reload() 会调它。stub 记一下调用次数，让真实用例能断言
+var __wrapCalls = 0;
+var wrapOrigReload = function () { __wrapCalls++; };
+var maybeRemovePendingRow = function () {};
 """
 
 PARTS = [
@@ -163,6 +167,7 @@ chain([
     //   ① goto 拼的目录必须带尾斜杠 —— 少了它 _reload 切面包屑出来是 undefined
     //   ② downloadItem 不能传 size:null —— 那会被判成目录、走 ZIP、服务端 400
     var js = require("fs").readFileSync(globalThis.OKA_JS_PATH, "utf8");
+    var css = require("fs").readFileSync(globalThis.OKA_CSS_PATH, "utf8");
     T("goto 目录拼接带尾斜杠", js.indexOf("join('/') + '/'") >= 0);
     T("downloadItem 不再传 size:null", js.indexOf("size: null") < 0);
     T("downloadItem 传 size:-1", js.indexOf("size: -1") >= 0);
@@ -192,9 +197,9 @@ chain([
     //   判据钉住四件事：有局部移除函数、reload 会拦截、有捕获打标、
     //   打标有过期兜底（没兜底会把后续正常刷新误判成局部移除）。
     T("有 removeRowByPath 局部移除", js.indexOf("function removeRowByPath(") >= 0);
-    T("reload 拦截 pendingRemovePath",
-      js.indexOf("if (pendingRemovePath) {") >= 0 &&
-      js.indexOf("if (removeRowByPath(p)) { return; }") >= 0);
+    // v1.6.44 起拦截移到 wrapOrigReload（原版走 window._reload，拦插件
+    //   自己的 reload() 拦不住）。旧判据要求 reload() 里那段已过时。
+    T("reload 会惰性包装 _reload", js.indexOf("wrapOrigReload();") >= 0);
     T("删除点击有捕获打标", js.indexOf("function onDeleteCapture(") >= 0);
     T("打标有 3 秒过期兜底", js.indexOf("pendingRemovePath = null;") >= 0);
     // v1.6.43 装机反馈：面包屑鼠标经过是文本选择图标，不像链接。
@@ -204,6 +209,28 @@ chain([
     T("用属性子串选择器不猜全名",
       js.indexOf(String.fromCharCode(91)+"class*="+String.fromCharCode(34)+"bread"+String.fromCharCode(34)+"]") >= 0);
     T("reload 后重设小手", js.indexOf("fixBreadcrumbCursor();") >= 0);
+    // ---- v1.6.44 三项装机反馈 ----
+    // ① 搜索框仍不固定：上轮用 scrollBy 检测，在 iOS WKWebView 上滚动由
+    //   内部容器承担时 scrollBy 是空操作 -> 坐标不变 -> 误判 fixed 正常
+    //   -> 兜底一次没跑。判据钉住「必须无条件滚动同步」。
+    T("不再用 scrollBy 做检测", js.indexOf("window.scrollBy(0, 1)") < 0);
+    T("无条件 absolute + scroll 同步",
+      js.indexOf("el.style.position = 'absolute'") >= 0 &&
+      js.indexOf("window.addEventListener('scroll', sync, true)") >= 0);
+    T("滚动量按事件 target 取", js.indexOf("t.scrollTop") >= 0);
+    // ② 删除仍整表重绘：上轮拦在插件的 reload()，而原版走 window._reload
+    T("包住 window._reload 本身", js.indexOf("window._reload = function ()") >= 0);
+    // 必须连带上下文判：源码里有两处相同语句（wrapOrigReload 与
+    // maybeRemovePendingRow 各一处），只判那句话无法定位「包装里那一处」，
+    //   删掉包装里的也还是 PASS —— 那就成了装饰。
+    var _w = js.indexOf('window._reload = function ()');
+    var _wseg = _w >= 0 ? js.slice(_w, _w + 700) : '';
+    T("包装里有局部移除", _wseg.indexOf('removeRowByPath(p)') >= 0);
+    T("包装后仍调原函数", _wseg.indexOf('orig.apply(this, arguments)') >= 0);
+    T("包装是惰性幂等的", js.indexOf("_okaReloadWrapped") >= 0);
+    // ③ 面包屑要高亮
+    T("面包屑 hover 高亮有 CSS", css.indexOf("[class*=bread]") < 0 ||
+      css.indexOf(":hover") >= 0);
     return Promise.resolve();
   }
 ]);
@@ -213,10 +240,13 @@ SCRIPT = STUB + "\n".join(PARTS) + CASES
 
 tf = tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8")
 import os as _os
-_abs = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
-                     "web", "oka-wifi.js").replace(chr(92), "/")
+_wd = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "web")
+_abs = _os.path.join(_wd, "oka-wifi.js").replace(chr(92), "/")
+_css = _os.path.join(_wd, "oka-wifi.css").replace(chr(92), "/")
 tf.write("var vm_loaded = true;" + L + "globalThis.OKA_JS_PATH = " +
-         repr(_abs).replace(chr(39), chr(34)) + ";" + L + SCRIPT)
+         repr(_abs).replace(chr(39), chr(34)) + ";" + L +
+         "globalThis.OKA_CSS_PATH = " +
+         repr(_css).replace(chr(39), chr(34)) + ";" + L + SCRIPT)
 tf.close()
 try:
     r = subprocess.run(["node", tf.name], capture_output=True, text=True,

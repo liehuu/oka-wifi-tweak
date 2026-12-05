@@ -717,3 +717,23 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
 /* 分隔符不该是小手 —— 它是纯装饰，点了没反应 */
 [class*="bread"] .divider, [class*="bread"] .breadcrumb-delimiter,
 [class*="bread"] .separator { cursor: default; }
+
+/* v1.6.43 装机反馈续：鼠标经过时不要只加下划线，要**高亮**当前所指的路径段。
+   这样哪一段会被点中一目了然。高亮同时作用于可点子元素与分隔符——
+   分隔符给个淡一点的底，不抢焦点。 */
+[class*="bread"] a:hover, [class*="bread"] span:hover,
+[class*="bread"] li:hover, [class*="bread"] div:hover,
+[class*="bread"] b:hover, [class*="bread"] i:hover,
+[id*="bread"] a:hover, [id*="bread"] span:hover, [id*="bread"] li:hover {
+  background: #e8f1fb;
+  color: #1668b8;
+  text-decoration: underline;
+  border-radius: 3px;
+}
+/* 当前所在路径段：常驻高亮，不靠 hover */
+[class*="bread"] .active, [class*="bread"] li.active,
+[class*="bread"] .current, [class*="bread"] .oka-crumb-current {
+  background: #e8f1fb;
+  color: #1668b8;
+  border-radius: 3px;
+}

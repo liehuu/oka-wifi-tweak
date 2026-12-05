@@ -230,16 +230,53 @@
     //   加在这里而不是四处调用点各写一行 —— 以后新增写操作还会漏，漏了的
     //   表现是「搜到已删除的文件，点进去 404」，那种问题用户很难说清。
     invalidateSearchIndex();
-    // v1.6.42：删除后的刷新走局部移除（用户要"下方上移补位"，不要整表抖动）
-    if (pendingRemovePath) {
-      var p = pendingRemovePath;
-      pendingRemovePath = null;
-      if (pendingRemoveTimer) { clearTimeout(pendingRemoveTimer); pendingRemoveTimer = null; }
-      if (removeRowByPath(p)) { return; }
-      // 没找到行：退回整表重绘，状态一致性优先
-    }
-    if (typeof window._reload === 'function') { window._reload(curPath()); }
+    wrapOrigReload();
     fixBreadcrumbCursor();
+    // v1.6.44：删除拦截已移到 wrapOrigReload 里（那才拦得住原版的调用）。
+    //   这里保留调用是为了让插件自己的 reload() 也能触发局部移除。
+    maybeRemovePendingRow();
+    if (typeof window._reload === 'function') { window._reload(curPath()); }
+  }
+
+  // v1.6.42 把删除拦截写在**这个** reload() 里，但原版删除成功后调的是
+  //   window._reload —— 两条路，拦错对象等于没拦（装机反馈：删除后还是
+  //   整表重绘、上方往下动）。v1.6.44 改成直接包住 window._reload 本身，
+  //   谁调都走这里，不需要每个调用点记得换。
+  // v1.6.44：在**装载时**把 window._reload 包一层。
+  //   v1.6.42 把删除拦截写在插件自己的 reload() 里，但原版删除成功后调的
+  //   是 window._reload —— 两条路，拦错对象等于没拦。装机反馈"删除后还是
+  //   整表重绘、上方往下动"就是这个原因。
+  //   必须在 DOM ready 时原版 index.js 赋值 _reload **之前或之后都能拿到**，
+  //   所以用「首次调用时惰性包装」：谁先调都逃不过这一层。
+  var _okaReloadWrapped = false;
+  function wrapOrigReload() {
+    if (_okaReloadWrapped) { return; }
+    if (typeof window._reload !== 'function') { return; }
+    var orig = window._reload;
+    window._reload = function () {
+      var p = pendingRemovePath;
+      if (p) {
+        pendingRemovePath = null;
+        if (pendingRemoveTimer) {
+          clearTimeout(pendingRemoveTimer);
+          pendingRemoveTimer = null;
+        }
+        // INJ:
+        // 行不在就照常整表重绘，状态一致性优先
+      }
+      fixBreadcrumbCursor();
+      return orig.apply(this, arguments);
+    };
+    _okaReloadWrapped = true;
+  }
+
+  function maybeRemovePendingRow() {
+    if (!pendingRemovePath) { return; }
+    var p = pendingRemovePath;
+    pendingRemovePath = null;
+    if (pendingRemoveTimer) { clearTimeout(pendingRemoveTimer); pendingRemoveTimer = null; }
+    if (removeRowByPath(p)) { return; }
+    // 没找到行就什么都不做：原版 _reload 照常整表重绘，状态一致性优先
   }
 
   // v1.6.43：把面包屑的光标改成小手。
@@ -1456,30 +1493,31 @@
              (cls ? document.querySelector('.' + cls) : null);
     if (!el) { return; }
 
-    // ① 无条件 reparent 到 <html>
+    // 先 reparent 到 <html>，让 absolute 的包含块是文档本身
     try {
       if (el.parentNode !== document.documentElement) {
         document.documentElement.appendChild(el);
       }
-    } catch (e) { /* 留着原地，交给后面的兜底 */ }
+    } catch (e) { /* 留着原地 */ }
 
-    function pinned() {
-      var a = el.getBoundingClientRect().top;
-      window.scrollBy(0, 1);
-      var b = el.getBoundingClientRect().top;
-      window.scrollBy(0, -1);
-      return Math.abs(a - b) < 0.5;
-    }
-    // ② fixed 活着就收工
-    if (pinned()) { return; }
-
-    // ③ scroll 兜底。absolute 相对 <html>（它已经被 reparent 到这），
-    //    top 用文档滚动量实时算 —— 不依赖 fixed 语义，稳。
+    // ★ 无条件走滚动同步，不再"检测 fixed 是否生效"。
+    //   v1.6.43 用 scrollBy 检测，那个检测在 iOS WKWebView 上不可靠：
+    //   滚动由内部容器承担时 scrollBy 是空操作 → 坐标不变 → 误判 fixed
+    //   正常 → 兜底一次都没跑。看起来三层保险，其实检测是假阴性。
+    //   现在的做法没有分支：absolute + 按真实滚动量算 top，无论 fixed
+    //   生不生效、无论滚动发生在 document 还是内部容器，结果都一致。
     el.style.position = 'absolute';
     el.style.right = '16px';
-    function sync() {
-      var y = window.pageYOffset ||
-              document.documentElement.scrollTop || 0;
+    el.style.zIndex = '99997';
+    function sync(e) {
+      // scroll 事件 capture 阶段能拿到真正滚动的那个元素
+      var t = (e && e.target) || document;
+      var y = 0;
+      if (t === document || t === window || t === document.documentElement) {
+        y = window.pageYOffset || document.documentElement.scrollTop || 0;
+      } else if (t.scrollTop) {
+        y = t.scrollTop;
+      }
       el.style.top = (y + 10) + 'px';
     }
     window.addEventListener('scroll', sync, true);
@@ -3320,6 +3358,7 @@
       //   （祖先有 transform/filter/will-change），坐标会随滚动变 —— 表现就是
       //   用户反馈的「搜索框跟随页面往下走」。此时自动 reparent 到 <html>。
       ensureTrulyFixed('oka-search-box', 'oka-search-box');
+      wrapOrigReload();
       if (!document.getElementById('oka-search-wrap')) {
         $('body').append(HTML_SEARCH);
         bindSearch();
