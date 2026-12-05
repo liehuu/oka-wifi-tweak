@@ -66,6 +66,9 @@ var SEARCH_TTL = 5 * 60 * 1000;
 var SEARCH_DEBOUNCE = 400;
 var window = { _path: '/', _reload: function () {} };
 var curPath = function () { return window._path; };
+// v1.6.43 起 reload 会调它；stub 里给个空实现（ smoke 里关于它的判据读的是
+// 源码字符串，不依赖这个 stub 记不记账）
+var fixBreadcrumbCursor = function () {};
 """
 
 PARTS = [
@@ -194,6 +197,13 @@ chain([
       js.indexOf("if (removeRowByPath(p)) { return; }") >= 0);
     T("删除点击有捕获打标", js.indexOf("function onDeleteCapture(") >= 0);
     T("打标有 3 秒过期兜底", js.indexOf("pendingRemovePath = null;") >= 0);
+    // v1.6.43 装机反馈：面包屑鼠标经过是文本选择图标，不像链接。
+    //   判据两头都钉：JS 有设置函数 + reload 会调它（面包屑由 _reload 重建，
+    //   只在启动时设一次会被重建抹掉）。
+    T("有 fixBreadcrumbCursor", js.indexOf("function fixBreadcrumbCursor(") >= 0);
+    T("用属性子串选择器不猜全名",
+      js.indexOf(String.fromCharCode(91)+"class*="+String.fromCharCode(34)+"bread"+String.fromCharCode(34)+"]") >= 0);
+    T("reload 后重设小手", js.indexOf("fixBreadcrumbCursor();") >= 0);
     return Promise.resolve();
   }
 ]);

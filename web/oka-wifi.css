@@ -707,3 +707,13 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
 }
 .oka-search-item:hover .oka-search-goto { opacity: 1; }
 .oka-search-goto:hover { background: #e8f0f8; color: #23486e; opacity: 1; }
+
+/* v1.6.43 面包屑改小手：鼠标经过显示文本选择图标（I 型）不像链接，
+   用户反馈容易误导。容器用属性子串选择器覆盖各变体 class，不猜全名。 */
+[class*="bread"], [id*="bread"] { cursor: pointer; }
+[class*="bread"] a, [class*="bread"] span, [class*="bread"] li,
+[class*="bread"] div, [class*="bread"] b, [class*="bread"] i,
+[id*="bread"] a, [id*="bread"] span, [id*="bread"] li { cursor: pointer; }
+/* 分隔符不该是小手 —— 它是纯装饰，点了没反应 */
+[class*="bread"] .divider, [class*="bread"] .breadcrumb-delimiter,
+[class*="bread"] .separator { cursor: default; }

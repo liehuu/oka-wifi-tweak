@@ -239,6 +239,30 @@
       // 没找到行：退回整表重绘，状态一致性优先
     }
     if (typeof window._reload === 'function') { window._reload(curPath()); }
+    fixBreadcrumbCursor();
+  }
+
+  // v1.6.43：把面包屑的光标改成小手。
+  //   反馈是「鼠标经过显示文本选择图标，不像链接，容易误导」——I 型光标
+  //   来自 cursor 默认值（或原版某条 CSS 把它设成 text）。
+  //   [class*="bread"] 是属性子串选择器，覆盖 .breadcrumb/.breadcrumbs/
+  //   各种变体，不必猜全名（猜错就是无效改动，v1.6.38 踩过）。
+  //   面包屑由 _reload 重建，所以每次 reload 后都要重扫一次。
+  function fixBreadcrumbCursor() {
+    var boxes;
+    try {
+      boxes = document.querySelectorAll(
+        '[class*="bread"], [id*="bread"], [class*="path-bar"], [id*="pathbar"]');
+    } catch (e) { return; }
+    for (var i = 0; i < boxes.length; i++) {
+      var b = boxes[i];
+      if (!b || !b.style) { continue; }
+      b.style.cursor = 'pointer';
+      var kids = b.querySelectorAll('a, span, li, div, b, i');
+      for (var j = 0; j < kids.length; j++) {
+        if (kids[j] && kids[j].style) { kids[j].style.cursor = 'pointer'; }
+      }
+    }
   }
 
   function withSlash(p) {
