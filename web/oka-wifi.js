@@ -251,7 +251,18 @@
   var _okaReloadWrapped = false;
   function wrapOrigReload() {
     if (_okaReloadWrapped) { return; }
-    if (typeof window._reload !== 'function') { return; }
+    if (typeof window._reload !== 'function') {
+      // v1.6.49：原版 _reload 是在它自己的 ready 回调里赋值的，而本脚本在
+      //   IIFE 顶层跑得更早。旧代码直接 return 且**再不重试** —— 于是角标
+      //   报 reload-wrapped=No、删除拦截从未挂上。
+      // 修法：轮询重试（最多 40 次 × 100ms = 4 秒，覆盖 ready 与懒初始化）。
+      var _tries = (wrapOrigReload._tries || 0);
+      if (_tries < 40) {
+        wrapOrigReload._tries = _tries + 1;
+        setTimeout(wrapOrigReload, 100);
+      }
+      return;
+    }
     var orig = window._reload;
     window._reload = function () {
       var p = pendingRemovePath;
@@ -1522,6 +1533,36 @@
     el.style.top = '10px';
     el.style.right = '16px';
     el.style.zIndex = '99997';
+
+    // v1.6.49 自愈：不赌任何单一滚动来源（诊断证明 document/body/de 三个
+    //   源在真机上全是 0）。做法是**量真实位置**：
+    //     · 每次滚动测 getBoundingClientRect().top ≈ 10 -> fixed 活着，不碰；
+    //     · 偏离 -> fixed 在这环境失效，切 absolute，改用滚动事件 target 的
+    //       scrollTop（capture 阶段拿得到真正在滚的元素）。
+    //   这样 fixed 正常时零依赖，失效时才走同步，不会误伤。
+    var _mode = 'fixed';
+    var _TARGET_TOP = 10;
+    function heal(e) {
+      var rect = 0;
+      try { rect = el.getBoundingClientRect().top; } catch (err) { return; }
+      if (_mode === 'fixed') {
+        if (Math.abs(rect - _TARGET_TOP) < 2) { return; }
+        _mode = 'absolute';
+        el.style.position = 'absolute';
+      }
+      var y = 0;
+      var t = (e && e.target) || null;
+      if (t && t !== document && t !== window &&
+          t !== document.documentElement && t !== document.body &&
+          typeof t.scrollTop === 'number') {
+        y = t.scrollTop;
+      } else {
+        y = readScrollTop();
+      }
+      el.style.top = (y + _TARGET_TOP) + 'px';
+    }
+    window.addEventListener('scroll', heal, true);
+    heal();
   }
 
   // v1.6.42 删除局部移除：记下「刚点了哪个删除」，等原版随后的 _reload。
@@ -1625,6 +1666,28 @@
   //   iOS WKWebView 的坑：滚动量常在 body.scrollTop，而 pageYOffset 与
   //   documentElement.scrollTop 都是 0。只读那两个的实现会恒得 0 ——
   //   装机实测的两个失效功能（搜索框钉不住、删除贴底不回补）都源于此。
+  // 找出页面上真实在滚动的元素（scrollTop > 0 的第一个）。
+  // v1.6.49：诊断角标靠它回答「三个 document 源都是 0，那到底谁在滚」。
+  function findRealScroller() {
+    try {
+      var all = document.querySelectorAll('*');
+      for (var i = 0; i < all.length; i++) {
+        if (all[i].scrollTop > 0) {
+          return (all[i].id || all[i].className || all[i].tagName || '?') + ''
+            .toString().slice(0, 18);
+        }
+      }
+    } catch (e) {}
+    return 'none';
+  }
+
+  function computedXf(el) {
+    try {
+      var v = getComputedStyle(el).transform;
+      return (v && v !== 'none') ? 'X' : '-';
+    } catch (e) { return '?'; }
+  }
+
   function readScrollTop() {
     var y = 0;
     try { if (window.pageYOffset) { y = Math.max(y, window.pageYOffset); } } catch (e) {}
@@ -3437,6 +3500,10 @@
       txt += ' de=' + (document.documentElement.scrollTop || 0);
       txt += ' body=' + (document.body ? (document.body.scrollTop || 0) : 0);
       txt += ' | read=' + (typeof readScrollTop === 'function' ? readScrollTop() : '?');
+      // v1.6.49：报真实滚动容器与 html/body 的 transform。三个 document 源
+      //   全是 0 时，必须知道「到底谁在滚」才有下一步。
+      txt += ' | scroller=' + findRealScroller();
+      txt += ' | xf=' + computedXf(document.documentElement) + '/' + computedXf(document.body);
       var d2 = document.createElement('div');
       d2.id = 'oka-diag';
       d2.textContent = txt;
