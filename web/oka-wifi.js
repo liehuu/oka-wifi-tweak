@@ -1576,7 +1576,10 @@
         //   否则会走成下载。
         if (e.target && e.target.className &&
             String(e.target.className).indexOf('oka-search-goto') >= 0) {
-          var dir = p.split('/').slice(0, -1).join('/');
+          // ★ 尾斜杠必须有：服务端 list 约定「目录的 path 以 / 结尾」，
+          //   原页面 _reload 也按这个切面包屑。少一个 / 的表现是
+          //   路径栏显示「iPhone / undefined」（v1.6.39 装机实测）。
+          var dir = p.split('/').slice(0, -1).join('/') + '/';
           if (dir && typeof window._reload === 'function') {
             window._reload(dir);
             box.style.display = 'none';
@@ -1588,7 +1591,12 @@
           if (typeof window._reload === 'function') { window._reload(p); }
           box.style.display = 'none';
         } else {
-          downloadItem({ path: p, name: p.split('/').pop(), size: null });
+          // ★ size 不能传 null：downloadItem 用 `d.size == null` 判目录，
+          //   传 null 文件会被当成目录走 ZIP，服务端对文件路径回 400
+          //   （装机实测「目录下载失败 HTTP 400」）。传 -1：
+          //   typeof number 让 isDir=false，同时 <0 让 known=null
+          //   （不参与「已知大小」提示）—— 索引里本来也没存大小。
+          downloadItem({ path: p, name: p.split('/').pop(), size: -1 });
         }
       });
     }

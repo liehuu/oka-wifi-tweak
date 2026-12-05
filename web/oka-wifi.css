@@ -655,19 +655,19 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
 /* v1.6.38 用户装机反馈：搜索框放在工具栏里会把文件列表顶下去（给
    .btn-toolbar 增加了高度）。改为挂在 body + position:fixed，完全不占
    文档流 —— 和通知浮层、任务面板同一套思路。 */
+/* v1.6.39：用户明确「不要悬浮的，就固定在右上角」。去掉白底/边框/阴影，
+   只保留定位 —— 看起来就是页面右上一个常驻输入框，不再像浮层。 */
 .oka-search-box {
-  position: fixed; top: 12px; right: 18px; z-index: 9999;
+  position: fixed; top: 10px; right: 16px; z-index: 9997;
   display: flex; align-items: center;
-  background: #fff; border: 1px solid #d7dee8; border-radius: 6px;
-  box-shadow: 0 3px 12px rgba(20, 45, 70, .16);
-  padding: 5px 8px;
 }
 .oka-search-input {
-  width: 220px; height: 26px; padding: 0 8px;
-  border: none; outline: none;
-  font-size: 12px; line-height: 26px; background: transparent;
+  width: 210px; height: 26px; padding: 0 24px 0 8px;
+  border: none; border-bottom: 1px solid rgba(160, 175, 195, .55);
+  background: transparent;
+  font-size: 12px; line-height: 26px; outline: none;
 }
-.oka-search-input:focus { outline: none; }
+.oka-search-input:focus { border-bottom-color: #4a90d9; }
 .oka-search-prog { margin-left: 6px; font-size: 11px; color: #8a94a6; white-space: nowrap; }
 
 #oka-search-wrap {

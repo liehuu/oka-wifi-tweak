@@ -15,6 +15,7 @@
   ⑤ 空查询关闭面板
 """
 import io
+L = chr(10)
 import os
 import subprocess
 import sys
@@ -151,6 +152,16 @@ chain([
       T('文件项带 goto 按钮',
         fileChunks.every(function (c) { return c.indexOf('oka-search-goto') >= 0; }));
     });
+  },
+  function () {
+    // v1.6.39 静态判据：两条各对应一次装机实测回归
+    //   ① goto 拼的目录必须带尾斜杠 —— 少了它 _reload 切面包屑出来是 undefined
+    //   ② downloadItem 不能传 size:null —— 那会被判成目录、走 ZIP、服务端 400
+    var js = require("fs").readFileSync(globalThis.OKA_JS_PATH, "utf8");
+    T("goto 目录拼接带尾斜杠", js.indexOf("join('/') + '/'") >= 0);
+    T("downloadItem 不再传 size:null", js.indexOf("size: null") < 0);
+    T("downloadItem 传 size:-1", js.indexOf("size: -1") >= 0);
+    return Promise.resolve();
   }
 ]);
 """
@@ -158,7 +169,11 @@ chain([
 SCRIPT = STUB + "\n".join(PARTS) + CASES
 
 tf = tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8")
-tf.write("var vm_loaded = true;\n" + SCRIPT)
+import os as _os
+_abs = _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
+                     "web", "oka-wifi.js").replace(chr(92), "/")
+tf.write("var vm_loaded = true;" + L + "globalThis.OKA_JS_PATH = " +
+         repr(_abs).replace(chr(39), chr(34)) + ";" + L + SCRIPT)
 tf.close()
 try:
     r = subprocess.run(["node", tf.name], capture_output=True, text=True,
