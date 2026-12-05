@@ -828,8 +828,12 @@
       for (var j = 0; j < acc.files.length; ++j) {
         (function (f, idx) {
           chain = chain.then(function () {
+            // v1.6.45：目录打包的逐文件进度不入史 —— 装机实测「下载文件夹
+            //   时通知历史堆了 8 条正在打包目录」。同 key + noHist：浮层只更新
+            //   最新一条，历史一条不写。
             showResult('info', '<strong>正在打包目录</strong> ' + esc(rootRel) +
-              ' · ' + (idx + 1) + '/' + acc.files.length);
+              ' · ' + (idx + 1) + '/' + acc.files.length,
+              'zipdir|' + rootRel, true);
             // ★ v1.1.8：走 fetchBytes（优先 /oka-raw 的 inline 响应）。
             //   v1.1.7 直接打 /download，每条响应都带 Content-Disposition:
             //   attachment，IDM 的浏览器集成会把它们逐个当成下载任务抢走，
@@ -3159,9 +3163,11 @@
         return;
       }
       var it = items[idx++];
+      // v1.6.45：收集进度同样不入史。这条本来就有 key（去重生效），
+      //   但缺 noHist —— bump() 每次仍会写一条历史，只是 count 在涨。
       OkaToast.show('info',
         '<strong>正在收集</strong> ' + idx + '/' + items.length + '：' + esc(it.name) + ' …',
-        'batch-zip-progress');
+        'batch-zip-progress', true);
       if (it.isDir) {
         dirs++;
         collectTree(it.path, it.name + '/', { files: [], dirs: [] }, 0, {})
@@ -3238,9 +3244,12 @@
         return;
       }
       var it = items[idx++];
+      // v1.6.45：删除进度不入史（与「正在收集」「正在打包目录」同理）。
+      //   装机实测：批量删 3 项会写 3 条历史。有 key 但缺 noHist ——
+      //   bump() 每次仍写一条，只是 count 在涨。
       OkaToast.show('info',
         '<strong>正在删除</strong> ' + idx + '/' + items.length + '：' + esc(it.name) + ' …',
-        'batch-del-progress');
+        'batch-del-progress', true);
       ajaxForm('delete', { path: noSlash(it.path) }).then(function () {
         ok++; next();
       }, function (err) {

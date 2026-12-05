@@ -358,6 +358,32 @@ def main():
     if "rootRel);" in code.replace("rootRel, true);", ""):
         fails.append("N15 js: 列目录进度没带 noHist")
 
+    # ---- N16 v1.6.45 进度通知一律不入史 ----
+    # 装机实测：下载文件夹 8 条「正在打包目录」、批量打包 3 条「正在收集」、
+    #   批量删除 N 条「正在删除」全进了通知历史。
+    # v1.6.35 只修了单文件下载和列目录，漏了这三个同源进度。
+    # 根因有两种：有 key 但漏 noHist（bump 仍写历史），以及连 key 都没有
+    #   （每个文件一条）。所以判据两头都查。
+    import re as _re16
+    _calls16 = []
+    for _m in _re16.finditer(r"(?:showResult|OkaToast\.show)\(", code):
+        _i = _m.end()
+        _d = 1
+        while _i < len(code) and _d > 0:
+            if code[_i] == "(":
+                _d += 1
+            elif code[_i] == ")":
+                _d -= 1
+            _i += 1
+        _calls16.append(code[_m.end():_i - 1].replace(chr(10), " "))
+    for _a in _calls16:
+        if not _re16.search(r"正在(打包目录|收集|删除|读取)", _a):
+            continue
+        if _a.count(",") < 3:
+            fails.append("N16 js: 进度通知参数不足（key/noHist 缺）—— %s" % _a[:70])
+        elif "true" not in _a.rsplit(",", 1)[-1]:
+            fails.append("N16 js: 进度通知缺 noHist —— %s" % _a[:70])
+
     # N8 空容器不能占版面
     if "toggle(items.length > 0)" not in code:
         fails.append("N8 js: 空容器没有按条数隐藏 —— 顶部会留一条常驻标题栏")
