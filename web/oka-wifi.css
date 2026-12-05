@@ -652,17 +652,27 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
 /* --- v1.6.37 全库文件搜索 ---
  * 服务端没有搜索接口，实现是「递归拉全目录树 → 本地过滤」。
  * 输入框在工具栏，结果是浮层（fixed，不占文档流，与通知浮层一致）。 */
-.oka-search-box { display: inline-block; vertical-align: middle; margin-left: 8px; }
-.oka-search-input {
-  width: 220px; height: 30px; padding: 0 8px;
-  border: 1px solid #cfd8e3; border-radius: 4px;
-  font-size: 12px; line-height: 28px; outline: none;
+/* v1.6.38 用户装机反馈：搜索框放在工具栏里会把文件列表顶下去（给
+   .btn-toolbar 增加了高度）。改为挂在 body + position:fixed，完全不占
+   文档流 —— 和通知浮层、任务面板同一套思路。 */
+.oka-search-box {
+  position: fixed; top: 12px; right: 18px; z-index: 9999;
+  display: flex; align-items: center;
+  background: #fff; border: 1px solid #d7dee8; border-radius: 6px;
+  box-shadow: 0 3px 12px rgba(20, 45, 70, .16);
+  padding: 5px 8px;
 }
-.oka-search-input:focus { border-color: #4a90d9; }
-.oka-search-prog { margin-left: 6px; font-size: 11px; color: #8a94a6; }
+.oka-search-input {
+  width: 220px; height: 26px; padding: 0 8px;
+  border: none; outline: none;
+  font-size: 12px; line-height: 26px; background: transparent;
+}
+.oka-search-input:focus { outline: none; }
+.oka-search-prog { margin-left: 6px; font-size: 11px; color: #8a94a6; white-space: nowrap; }
 
 #oka-search-wrap {
-  position: fixed; top: 56px; right: 16px; width: 420px; max-height: 62vh;
+  /* v1.6.38 下移到 92px，避开右上角固定的搜索框 */
+  position: fixed; top: 92px; right: 16px; width: 420px; max-height: 58vh;
   background: #fff; border: 1px solid #d7dee8; border-radius: 6px;
   box-shadow: 0 6px 24px rgba(20, 45, 70, .18); z-index: 9998;
   display: flex; flex-direction: column; overflow: hidden;
@@ -689,3 +699,11 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
 .oka-search-icon { flex: none; font-size: 13px; }
 .oka-search-name { word-break: break-all; }
 .oka-search-empty { padding: 18px; text-align: center; color: #8a94a6; font-size: 12px; }
+
+.oka-search-goto {
+  flex: none; margin-left: auto; padding: 2px 6px;
+  font-size: 13px; color: #8a94a6; cursor: pointer;
+  border-radius: 3px; opacity: .55;
+}
+.oka-search-item:hover .oka-search-goto { opacity: 1; }
+.oka-search-goto:hover { background: #e8f0f8; color: #23486e; opacity: 1; }

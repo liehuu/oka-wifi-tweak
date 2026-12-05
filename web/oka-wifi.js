@@ -1504,6 +1504,10 @@
             'data-dir="' + (h.isDir ? '1' : '0') + '">' +
             '<span class="oka-search-icon">' + (h.isDir ? '📁' : '📄') + '</span>' +
             '<span class="oka-search-name">' + esc(h.label) + '</span>' +
+            // v1.6.38 文件项给一个「打开所在文件夹」按钮（目录项不需要 ——
+            //   点它本身就是进目录）。点条目仍是下载，两个动作分开不用猜。
+            (h.isDir ? ''
+              : '<span class="oka-search-goto" title="打开所在文件夹">📁</span>') +
             '</div>'
           );
         }
@@ -1568,6 +1572,17 @@
         var p = t.getAttribute('data-path');
         var isDir = t.getAttribute('data-dir') === '1';
         if (!p) { return; }
+        // v1.6.38：点的是「打开所在文件夹」——必须在 isDir 判断前拦下，
+        //   否则会走成下载。
+        if (e.target && e.target.className &&
+            String(e.target.className).indexOf('oka-search-goto') >= 0) {
+          var dir = p.split('/').slice(0, -1).join('/');
+          if (dir && typeof window._reload === 'function') {
+            window._reload(dir);
+            box.style.display = 'none';
+          }
+          return;
+        }
         if (isDir) {
           // 目录：走原页面的导航（与点列表行走目录同一路径）
           if (typeof window._reload === 'function') { window._reload(p); }

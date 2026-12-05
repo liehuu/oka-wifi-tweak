@@ -128,6 +128,29 @@ chain([
       T('空查询关闭面板',
         document.getElementById('oka-search-wrap').style.display === 'none');
     });
+  },
+  function () {
+    // v1.6.38：文件项必须带「打开所在文件夹」按钮，目录项必须不带
+    return runSearch('apk').then(function () {
+      var h = document.getElementById('oka-search-list').innerHTML;
+      T('文件项有 goto 按钮', h.indexOf('oka-search-goto') >= 0);
+      T('goto 按钮有 title', h.indexOf('打开所在文件夹') >= 0);
+    });
+  },
+  function () {
+    return runSearch('sub').then(function () {
+      var h = document.getElementById('oka-search-list').innerHTML;
+      // sub/ 匹配到目录本身 + sub/b.apk + sub/C.TXT；目录项不应有 goto
+      // 逐项切片后断言，不做"整块字符串找不找得到"这种无法失败的判断
+      var chunks = h.split('<div class=\"oka-search-item\"').slice(1);
+      var dirChunks = chunks.filter(function (c) { return c.indexOf('data-dir=\"1\"') >= 0; });
+      var fileChunks = chunks.filter(function (c) { return c.indexOf('data-dir=\"0\"') >= 0; });
+      T('搜到目录项', dirChunks.length >= 1);
+      T('目录项不带 goto 按钮',
+        dirChunks.every(function (c) { return c.indexOf('oka-search-goto') < 0; }));
+      T('文件项带 goto 按钮',
+        fileChunks.every(function (c) { return c.indexOf('oka-search-goto') >= 0; }));
+    });
   }
 ]);
 """
