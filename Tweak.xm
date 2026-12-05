@@ -277,7 +277,7 @@
 //     要「现在到底开没开」，带 latch 会让用户以为开着、点下去却启动失败。
 //     新增 authState / latchLeft 两个字段，下次再反馈不一致能直接定性。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.46"
+#define OKA_BUILD_TAG @"v1.6.47"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -3179,8 +3179,13 @@ static NSString *OkaWebInjectionHTML(void) {
         html = [NSString stringWithFormat:
                 @"\n<!-- OKA-WIFI-INJECTED -->\n"
                 @"<style type=\"text/css\" id=\"oka-wifi-css\">%@</style>\n"
-                @"<script type=\"text/javascript\" id=\"oka-wifi-js\">%@</script>\n",
-                css, js];
+                @"<script type=\"text/javascript\" id=\"oka-wifi-js\">%@</script>\n"
+                // v1.6.47：把插件版本桥给网页，供右下角诊断角标显示。
+                //   连三轮改动都验过进了产物，用户侧却看不到效果 —— 没有
+                //   版本信息就无法区分「装的是旧包」与「App 没重载」。
+                //   放在最后，参数顺序才与格式串一致。
+                @"<script>window.OKA_BUILD_TAG=%@;</script>\n",
+                css, js, OKA_BUILD_TAG];
     });
     return html;
 }

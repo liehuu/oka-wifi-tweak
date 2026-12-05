@@ -3403,6 +3403,38 @@
   //   等于不做防抖，每敲一下就打一次服务端。
   mountSearchBox();
 
+  // ---- v1.6.47 诊断角标 ----
+  // 连续三轮"改动进了产物但用户看不到效果"，无法从这边区分是没装新包、
+  //   还是 App 没重载、还是代码跑了但环境不配合。做成用户可见的诊断信息，
+  //   一眼定位，省去来回猜。
+  var okaDiag = (function () {
+    var el = null;
+    function show() {
+      if (el) { el.style.display = ''; return; }
+      var box = document.getElementById('oka-search-box');
+      var pos = box ? getComputedStyle(box).position : '(无搜索框)';
+      var txt = 'OkaWiFi ' + (window.OKA_BUILD_TAG || '?');
+      txt += ' | mount=' + (box ? 'ran' : 'NOT-RUN');
+      txt += ' | pos=' + pos;
+      txt += ' | reload-wrapped=' + (_okaReloadWrapped ? 'yes' : 'NO');
+      txt += ' | bottom-guard=' + (window.pageYOffset >= 0 ? 'loaded' : '?');
+      var d2 = document.createElement('div');
+      d2.id = 'oka-diag';
+      d2.textContent = txt;
+      d2.style.cssText =
+        'position:fixed;left:6px;bottom:6px;z-index:99999;' +
+        'font:10px/1.4 monospace;color:#3a5a78;background:rgba(255,255,255,.86);' +
+        'padding:3px 6px;border-radius:3px;border:1px solid rgba(120,150,180,.35);' +
+        'max-width:60vw;word-break:break-all;cursor:pointer;';
+      d2.title = '点击关闭；再点搜索框右侧的「诊断」可重新打开';
+      d2.addEventListener('click', function () { d2.style.display = 'none'; });
+      document.documentElement.appendChild(d2);
+      el = d2;
+    }
+    return { show: show };
+  })();
+  okaDiag.show();
+
   $(document).ready(function () {
     try {
       // 紧凑顶部：body 上加作用域 class，CSS 只压 .container 的直接子元素。
