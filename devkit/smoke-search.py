@@ -174,10 +174,18 @@ chain([
     // v1.6.39 装机反馈「搜索框跟随页面往下走」：根因是 v1.6.38 那次
     //   「移出工具栏」的补丁中途锚点失配退出，写盘在脚本末尾，所以从未
     //   落盘 —— 搜索框一直在 .btn-toolbar 里。判据必须钉住挂载点。
+    // v1.6.46 起改用 documentElement.appendChild（不再依赖 jQuery 的
+    //   body append，也绕开了原页面 body 上的 transform 影响）。旧判据描述
+    //   的是 v1.6.42 的实现，按当时的写法已不成立。
     T("搜索框不挂在 .btn-toolbar",
-      js.indexOf("append(HTML_SEARCH_BOX)") >= 0 &&
       js.indexOf("btn-toolbar').first().append(HTML_SEARCH_BOX)") < 0);
-    T("搜索框挂在 body", js.indexOf("body').append(HTML_SEARCH_BOX)") >= 0);
+    T("搜索框挂到 documentElement",
+      js.indexOf("document.documentElement.appendChild(box)") >= 0);
+    T("挂载是 createElement 造的（不依赖原页面 DOM）",
+      js.indexOf("document.createElement('span')") >= 0);
+    T("挂载发生在 IIFE 顶层而非 ready",
+      js.indexOf('mountSearchBox();') >= 0 &&
+      js.indexOf('function mountSearchBox()') >= 0);
     T("挂载后做 fixed 自检",
       js.indexOf("ensureTrulyFixed('oka-search-box', 'oka-search-box')") >= 0);
     // v1.6.41 装机反馈「搜索框还是跟着往下走」。上轮的兜底是死代码：

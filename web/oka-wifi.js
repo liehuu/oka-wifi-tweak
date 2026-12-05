@@ -1560,13 +1560,60 @@
     }
     // 保险②：行不在就不是我们以为的状态，别硬来
     if (!target) { return false; }
+    // ★ v1.6.46：贴着底部时先回补一屏，再移除。
+    //   用户自己找到了根因：页面滚到底后，"下方文件上移"需要空间，没有
+    //   空间浏览器只能让上方文件往下补位 —— 所以看起来方向"反了"。
+    //   这不是渲染 bug，是滚动容器到底的物理约束；但我们可以主动消除约束：
+    //   删完这行后如果页面本就贴底，就把 scrollTop 抬高一行高度。
+    var _atBottom = (function () {
+      var de = document.documentElement;
+      var bottom = de.scrollHeight - (window.pageYOffset + de.clientHeight);
+      return bottom < 40;
+    })();
+    var _rowH = 0;
+    try { _rowH = target.getBoundingClientRect().height; } catch (e) {}
     if (target.parentNode) { target.parentNode.removeChild(target); }
+    if (_atBottom && _rowH > 0) {
+      window.scrollTo(0, Math.max(0, (window.pageYOffset || 0) - _rowH));
+    }
     // 保险③：同步选中态，否则"已选 N 项"里还留着一个不存在的文件
     if (selected[p]) { delete selected[p]; }
     syncSelectionUI();
     return true;
   }
 
+  // v1.6.46：搜索框挂载与 fixed 处理，在 IIFE 顶层立刻执行。
+  //   ★ 以前放在 $(document).ready 里，导致两轮装机反馈「搜索框还是不固定」。
+  //   文件头 136 行的注释早写明"包装必须放 IIFE 顶层"—— 放进 ready 就是和
+  //   一个不确定时机的第三方 init 竞争，输了表现为"代码写了但没跑"。
+  //   这里不依赖任何原页面 DOM：用 createElement 自己造，documentElement
+  //   此时一定存在，可以立刻插入并挂上滚动同步。
+  function mountSearchBox() {
+    if (document.getElementById('oka-search-box')) { return; }
+    var box = document.createElement('span');
+    box.className = 'oka-search-box';
+    box.id = 'oka-search-box';
+    var inp = document.createElement('input');
+    inp.type = 'search';
+    inp.id = 'oka-search-input';
+    inp.className = 'oka-search-input';
+    inp.placeholder = '搜索文件 / 目录（全库）';
+    inp.autocomplete = 'off';
+    inp.setAttribute('spellcheck', 'false');
+    var prog = document.createElement('span');
+    prog.id = 'oka-search-prog';
+    prog.className = 'oka-search-prog';
+    prog.style.display = 'none';
+    box.appendChild(inp);
+    box.appendChild(prog);
+    document.documentElement.appendChild(box);
+    ensureTrulyFixed('oka-search-box', 'oka-search-box');
+    // 输入框的绑定要等 bindSearch 存在（下面的 HTML_SEARCH 注入时一起做）
+    bindSearchInput();
+  }
+
+  // v1.6.46：立刻挂载（IIFE 顶层，不等 DOMContentLoaded）。
+  //   两轮装机反馈「搜索框还是不固定」的根因就是它一直在 ready 里跑。
   var searchIndex = null;      // {at: 时间戳, files: [], dirs: [], root: '/'}
   var searchIndexing = null;   // 正在进行的索引 Promise（并发去重）
   var searchSeq = 0;          // 请求序号：只认最后一次输入的结果
@@ -1697,24 +1744,33 @@
     return fresh();
   }
 
+  // v1.6.46：输入框绑定单独抽出来，因为 mountSearchBox 在 IIFE 顶层
+  //   （早于 DOMContentLoaded）就要给它绑事件，而 bindSearch 依赖
+  //   #oka-search-wrap 那些节点 —— 那批要等 ready 后才注入。
+  function bindSearchInput() {
+    var input = document.getElementById('oka-search-input');
+    if (!input || input.__okaBound) { return; }
+    input.__okaBound = true;
+    var timer = null;
+    input.addEventListener('input', function () {
+      if (timer) { clearTimeout(timer); }
+      var v = input.value;
+      timer = setTimeout(function () { runSearch(v); }, SEARCH_DEBOUNCE);
+    });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' || e.keyCode === 27) {
+        input.value = '';
+        runSearch('');
+        input.blur();
+      }
+    });
+  }
+
   function bindSearch() {
+    // v1.6.46：输入框事件由 bindSearchInput 负责（顶层就绑好了），
+    //   这里只管结果面板的关闭与结果列表点击，避免重复绑定。
     var input = document.getElementById('oka-search-input');
     var box = document.getElementById('oka-search-wrap');
-    var timer = null;
-    if (input) {
-      input.addEventListener('input', function () {
-        if (timer) { clearTimeout(timer); }
-        var v = input.value;
-        timer = setTimeout(function () { runSearch(v); }, SEARCH_DEBOUNCE);
-      });
-      // Esc 关闭，符合浮层惯例
-      input.addEventListener('keydown', function (e) {
-        if (e.key === 'Escape' || e.keyCode === 27) {
-          input.value = ''; runSearch('');
-          input.blur();
-        }
-      });
-    }
     var close = document.getElementById('oka-search-close');
     if (close) {
       close.addEventListener('click', function () {
@@ -3341,6 +3397,12 @@
   // ---------------------------------------------------------------------
   // 8. 初始化（DOM ready 后，原 index.js 的 ready 已先执行完）
   // ---------------------------------------------------------------------
+  // v1.6.46：搜索框立刻挂载（IIFE 顶层，不等 DOMContentLoaded）。
+  //   ★ 必须放在本 IIFE 所有 var 赋值之后 ——  mountSearchBox 依赖
+  //   SEARCH_DEBOUNCE。放前面会拿到 undefined，setTimeout(fn, undefined)
+  //   等于不做防抖，每敲一下就打一次服务端。
+  mountSearchBox();
+
   $(document).ready(function () {
     try {
       // 紧凑顶部：body 上加作用域 class，CSS 只压 .container 的直接子元素。
@@ -3362,12 +3424,8 @@
       //   真正该做的两件事：
       //     ① 挂到 body 而不是工具栏 —— 不占文档流，列表不下移；
       //     ② CSS 用 position:fixed 才能真正钉在视口右上角、不随页面滚动。
-      $('body').append(HTML_SEARCH_BOX);
-      // v1.6.39：挂载后量一次 fixed 是否真的相对视口。若被祖先包含块绑架
-      //   （祖先有 transform/filter/will-change），坐标会随滚动变 —— 表现就是
-      //   用户反馈的「搜索框跟随页面往下走」。此时自动 reparent 到 <html>。
-      ensureTrulyFixed('oka-search-box', 'oka-search-box');
-      wrapOrigReload();
+      // v1.6.46：搜索框的挂载与 fixed 处理已移到 IIFE 顶层（见
+      //   mountSearchBox()）。这里只保留结果面板与绑定，且仍判存在。
       if (!document.getElementById('oka-search-wrap')) {
         $('body').append(HTML_SEARCH);
         bindSearch();
