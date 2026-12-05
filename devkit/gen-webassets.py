@@ -120,6 +120,33 @@ def main():
     js = read_source(os.path.join(web_dir, "oka-wifi.js"))
     css = read_source(os.path.join(web_dir, "oka-wifi.css"))
 
+    # v1.6.52：把版本号注入 JS 的占位符。
+    #   为什么不用 window.OKA_BUILD_TAG 桥接：那条路连续三轮装机反馈「?」，
+    #   而我验产物用的是编译后字节序 —— 字节序不等于运行执行序，我的验证
+    #   依据本身不可靠。改成在生成期替换，走已验证过的 JS 下发路径。
+    #   read_source 已通过 DANGEROUS 扫描，这里只做文本替换，不引入新风险。
+    # 取版本：Tweak.xm 里 `#define OKA_BUILD_TAG @"vX.Y.Z"`。
+    #   用 split 拆而不是 find + 切片，避开嵌套引号（shell 会吃掉）。
+    ver = ''
+    for _cand in ('Tweak.xm',
+                 os.path.join(os.path.dirname(web_dir), 'Tweak.xm'),
+                 os.path.join(os.path.dirname(out_path), '..', '..', 'Tweak.xm')):
+        try:
+            with open(_cand, 'r', encoding='utf-8') as _f:
+                _xm = _f.read()
+        except Exception:
+            continue
+        _m = re.search(r'#define[ 	]+OKA_BUILD_TAG[ 	]+@\"([^\"]+)\"', _xm)
+        if _m:
+            ver = _m.group(1)
+            break
+    if not ver:
+        raise SystemExit('::error::读不到 OKA_BUILD_TAG，无法注入版本号（试过工作区根与 web/ 上级）')
+    PLACEHOLDER = b'__OKA_BUILD_TAG__'
+    if PLACEHOLDER in js:
+        js = js.replace(PLACEHOLDER, ver.encode('utf-8'))
+    else:
+        raise SystemExit('::error::web/oka-wifi.js 里找不到 __OKA_BUILD_TAG__ 占位符')
     header = "\n".join([
         "#ifndef OKA_WEB_ASSETS_H",
         "#define OKA_WEB_ASSETS_H",

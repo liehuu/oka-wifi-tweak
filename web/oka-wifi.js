@@ -1665,6 +1665,13 @@
 
   // v1.6.46：立刻挂载（IIFE 顶层，不等 DOMContentLoaded）。
   //   两轮装机反馈「搜索框还是不固定」的根因就是它一直在 ready 里跑。
+  // v1.6.52：版本号占位符。gen-webassets.py 生成 dylib 资源时，会从
+  //   Tweak.xm 读出 OKA_BUILD_TAG 并把这里替换成真实版本号。
+  //   ★ 不再依赖 window.OKA_BUILD_TAG 桥接：那条路连续三轮显示「?」，
+  //    而我验产物用的是编译后字节序 —— 字节序不等于运行执行序，
+  //    我的验证依据本身不可靠。改成走已验证过的 JS 下发路径。
+  var OKA_BUILD_TAG = '__OKA_BUILD_TAG__';
+
   var searchIndex = null;      // {at: 时间戳, files: [], dirs: [], root: '/'}
   var searchIndexing = null;   // 正在进行的索引 Promise（并发去重）
   var searchSeq = 0;          // 请求序号：只认最后一次输入的结果
@@ -3499,7 +3506,8 @@
       if (el) { el.style.display = ''; return; }
       var box = document.getElementById('oka-search-box');
       var pos = box ? getComputedStyle(box).position : '(无搜索框)';
-      var txt = 'OkaWiFi ' + (window.OKA_BUILD_TAG || '?');
+      var _ver = (window.OKA_BUILD_TAG || OKA_BUILD_TAG);
+      var txt = 'OkaWiFi ' + (_ver ? _ver : '?');
       txt += ' | mount=' + (box ? 'ran' : 'NOT-RUN');
       txt += ' | pos=' + pos;
       txt += ' | reload-wrapped=' + (_okaReloadWrapped ? 'yes' : 'NO');

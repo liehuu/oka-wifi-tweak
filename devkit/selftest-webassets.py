@@ -93,6 +93,20 @@ with tempfile.TemporaryDirectory() as td:
     with open(out, "rb") as f:
         header = f.read().decode("ascii")
     js_raw = open(os.path.join(SRC, "oka-wifi.js"), "rb").read()
+    # v1.6.52 起生成器会把 __OKA_BUILD_TAG__ 替换成真实版本号，所以解码结果
+    #   与源文件本就不同。比对前先把源文件也做同样替换，否则这条永远 FAIL。
+    ver = ""
+    try:
+        with open("Tweak.xm", "r", encoding="utf-8") as _vf:
+            _xm = _vf.read()
+        import re as _vre
+        _vm = _vre.search(r'#define[ 	]+OKA_BUILD_TAG[ 	]+@"([^"]+)"', _xm)
+        if _vm:
+            ver = _vm.group(1)
+    except Exception:
+        ver = ""
+    if ver:
+        js_raw = js_raw.replace(b"__OKA_BUILD_TAG__", ver.encode("utf-8"))
     before = genweb.decode_array(header, "kOkaWebJS")
     # 把第一个字面量里的一个八进制转义 \\0NN 改成不同值（不破坏语法）
     import re
