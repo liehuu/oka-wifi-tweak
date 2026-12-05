@@ -1540,28 +1540,37 @@
     //     · 偏离 -> fixed 在这环境失效，切 absolute，改用滚动事件 target 的
     //       scrollTop（capture 阶段拿得到真正在滚的元素）。
     //   这样 fixed 正常时零依赖，失效时才走同步，不会误伤。
-    var _mode = 'fixed';
+    // ★ v1.6.51 漂移自补偿 —— 不读任何滚动量。
+    //   v1.6.49 读 pageYOffset/documentElement.scrollTop/body.scrollTop/
+    //   滚动事件 target.scrollTop，四个来源在真机上全是 0（角标实测）。
+    //   读不到就补偿不了，absolute 元素钉在文档顶部，视觉上"跟着往下走"。
+    //   新做法只看 rect.top 的变化量：drift 就是滚动量，从 style.top 里
+    //   减掉即抵消。fixed 正常时 drift=0，天然不误伤。
     var _TARGET_TOP = 10;
-    function heal(e) {
-      var rect = 0;
-      try { rect = el.getBoundingClientRect().top; } catch (err) { return; }
-      if (_mode === 'fixed') {
-        if (Math.abs(rect - _TARGET_TOP) < 2) { return; }
-        _mode = 'absolute';
-        el.style.position = 'absolute';
+    var _lastTop = null;
+    function heal() {
+      var r = 0;
+      try { r = el.getBoundingClientRect().top; } catch (err) { return; }
+      if (_lastTop !== null) {
+        var drift = r - _lastTop;
+        if (drift > 0.5 || drift < -0.5) {
+          var cur = parseFloat(el.style.top);
+          if (isNaN(cur)) { cur = _TARGET_TOP; }
+          el.style.top = (cur - drift) + 'px';
+        }
       }
-      var y = 0;
-      var t = (e && e.target) || null;
-      if (t && t !== document && t !== window &&
-          t !== document.documentElement && t !== document.body &&
-          typeof t.scrollTop === 'number') {
-        y = t.scrollTop;
-      } else {
-        y = readScrollTop();
-      }
-      el.style.top = (y + _TARGET_TOP) + 'px';
+      var r2 = 0;
+      try { r2 = el.getBoundingClientRect().top; } catch (err) { r2 = r; }
+      _lastTop = r2;
     }
     window.addEventListener('scroll', heal, true);
+    // Native scrollview 滚动时 DOM 的 scroll 事件可能不触发，补 visualViewport
+    try {
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('scroll', heal);
+        window.visualViewport.addEventListener('resize', heal);
+      }
+    } catch (e) {}
     heal();
   }
 
@@ -3504,6 +3513,12 @@
       //   全是 0 时，必须知道「到底谁在滚」才有下一步。
       txt += ' | scroller=' + findRealScroller();
       txt += ' | xf=' + computedXf(document.documentElement) + '/' + computedXf(document.body);
+      // v1.6.51：这两个读数直接回答「Native scrollview 是否在滚」与
+      //   「原版 _reload 到底存不存在」—— 后两者是删除拦截没挂上的根因候选。
+      try {
+        txt += ' | vv=' + (window.visualViewport ? Math.round(window.visualViewport.offsetTop) : 'n/a');
+      } catch (e) {}
+      txt += ' | _reload=' + (typeof window._reload === 'function' ? 'exists' : 'MISSING');
       var d2 = document.createElement('div');
       d2.id = 'oka-diag';
       d2.textContent = txt;

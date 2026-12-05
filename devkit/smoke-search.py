@@ -241,6 +241,15 @@ chain([
     T("readScrollTop 读 pageYOffset", _rseg.indexOf("window.pageYOffset") >= 0);
     T("删除贴底判断用 readScrollTop",
       js.indexOf("readScrollTop() + de.clientHeight") >= 0);
+    // ---- v1.6.51 漂移自补偿 ----
+    // 真机角标实测四个滚动源全是 0（scroller=none），读不到就补偿不了，
+    //   absolute 元素钉在文档顶部，视觉上跟着页面下滚 —— 用户连续四轮反馈。
+    T("漂移自补偿不读滚动源",
+      js.indexOf("getBoundingClientRect().top") >= 0 &&
+      js.indexOf("var drift = r - _lastTop") >= 0);
+    T("补偿写进 style.top", js.indexOf("(cur - drift)") >= 0);
+    T("补 visualViewport 监听",
+      js.indexOf("visualViewport.addEventListener") >= 0);
     // ② 删除仍整表重绘：上轮拦在插件的 reload()，而原版走 window._reload
     T("包住 window._reload 本身", js.indexOf("window._reload = function ()") >= 0);
     // 必须连带上下文判：源码里有两处相同语句（wrapOrigReload 与
