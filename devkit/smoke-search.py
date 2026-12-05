@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""v1.6.37 搜索逻辑 smoke test：真跑 filter + 排序 + 缓存失效。
+
+上一版的教训：把多个函数片段用字符串拼接，拼出来缺闭合（前一段函数体没
+收尾），Node 报的错指向完全无关的行。改用整段 script —— stub、被测代码、
+用例三段各自独立、用换行接起来，不再有拼接边界问题。
+
+被测点（都是新增逻辑，赌不起）：
+  ① 文件名子串匹配（大小写不敏感）
+  ② 目录结果带**全路径** data-path —— collectTree 只给相对路径，
+     这层转换错了，搜到的目录就跳不过去
+  ③ reload() 让索引失效并重建 —— 否则能搜到已删除的文件，点进去 404
+  ④ 连续输入只认最后一次（searchSeq），前一次结果不得覆盖后一次
+  ⑤ 空查询关闭面板
+"""
+import io
+import os
+import subprocess
+import sys
+import tempfile
+
+_here = os.path.dirname(os.path.abspath(__file__))
+JS = os.path.join(os.path.dirname(_here), "web", "oka-wifi.js")
+src = io.open(JS, encoding="utf-8").read()
+
+
+def grab(start_marker, end_marker, tag):
+    i = src.find(start_marker)
+    if i < 0:
+        sys.exit("✗ 抽不到 %s（起点）" % tag)
+    j = src.find(end_marker, i + len(start_marker))
+    if j < 0:
+        sys.exit("✗ 抽不到 %s（终点）" % tag)
+    return src[i:j + len(end_marker)]
+
+
+STUB = """
+function el(id) {
+  return { id: id, style: {}, textContent: '', innerHTML: '', value: '',
+           getAttribute: function () { return null; },
+           addEventListener: function () {}, blur: function () {},
+           className: '', parentNode: null };
+}
+var __els = {};
+var document = { getElementById: function (id) {
+  if (!__els[id]) { __els[id] = el(id); } return __els[id]; } };
+function esc(s) { return String(s); }
+var __treeCalls = 0;
+var collectTree = function (root, relPrefix, acc) {
+  __treeCalls++;
+  acc.files.push({ path: root + 'a.reb', name: 'a.reb' });
+  acc.files.push({ path: root + 'sub/b.apk', name: 'sub/b.apk' });
+  acc.files.push({ path: root + 'sub/C.TXT', name: 'sub/C.TXT' });
+  acc.dirs.push('sub/');
+  acc.dirs.push('deep/');
+  return Promise.resolve(acc);
+};
+var searchIndex = null;
+var searchIndexing = null;
+var searchSeq = 0;
+var SEARCH_TTL = 5 * 60 * 1000;
+var SEARCH_DEBOUNCE = 400;
+var window = { _path: '/', _reload: function () {} };
+var curPath = function () { return window._path; };
+"""
+
+PARTS = [
+    grab("  function invalidateSearchIndex() {", "\n  }", "invalidate"),
+    grab("  function reload() {", "\n  }", "reload"),
+    grab("  function buildSearchIndex() {", "\n  }", "build"),
+    grab("  function currentDirPath() {", "\n  }", "currentDirPath"),
+    grab("  function runSearch(q) {", "\n  }", "runSearch"),
+]
+
+CASES = """
+var __out = [];
+function T(n, c) { __out.push((c ? 'PASS ' : 'FAIL ') + n); }
+function chain(fns, i) {
+  i = i || 0;
+  if (i >= fns.length) { finish(); return; }
+  return fns[i]().then(function () { return chain(fns, i + 1); });
+}
+function finish() {
+  var bad = __out.filter(function (s) { return s.indexOf('FAIL') === 0; });
+  console.log(__out.join('\\n'));
+  console.log('SMOKE_SEARCH_DONE fails=' + bad.length);
+  if (bad.length) { throw new Error('有用例失败'); }
+}
+chain([
+  function () {
+    return runSearch('apk').then(function () {
+      T('搜到 sub/b.apk',
+        document.getElementById('oka-search-list').innerHTML.indexOf('b.apk') >= 0);
+      T('状态行显示索引规模',
+        document.getElementById('oka-search-stat').textContent.indexOf('索引') >= 0);
+    });
+  },
+  function () {
+    return runSearch('txt').then(function () {
+      T('大小写不敏感（TXT 命中 txt）',
+        document.getElementById('oka-search-list').innerHTML.indexOf('C.TXT') >= 0);
+    });
+  },
+  function () {
+    return runSearch('sub').then(function () {
+      var h = document.getElementById('oka-search-list').innerHTML;
+      T('目录结果带全路径 data-path="/sub/"', h.indexOf('data-path="/sub/"') >= 0);
+      T('目录标了 data-dir="1"', h.indexOf('data-dir="1"') >= 0);
+      T('文件结果标了 data-dir="0"', h.indexOf('data-dir="0"') >= 0);
+    });
+  },
+  function () {
+    var before = __treeCalls;
+    reload();
+    T('reload 后索引立即置空', searchIndex === null);
+    return runSearch('a.reb').then(function () {
+      T('reload 触发索引重建（collectTree 再被调）', __treeCalls > before);
+    });
+  },
+  function () {
+    var p1 = runSearch('sub');
+    var p2 = runSearch('apk');
+    return Promise.all([p1, p2]).then(function () {
+      T('后一次输入胜出',
+        document.getElementById('oka-search-list').innerHTML.indexOf('b.apk') >= 0);
+      runSearch('   ');
+      T('空查询关闭面板',
+        document.getElementById('oka-search-wrap').style.display === 'none');
+    });
+  }
+]);
+"""
+
+SCRIPT = STUB + "\n".join(PARTS) + CASES
+
+tf = tempfile.NamedTemporaryFile("w", suffix=".js", delete=False, encoding="utf-8")
+tf.write("var vm_loaded = true;\n" + SCRIPT)
+tf.close()
+try:
+    r = subprocess.run(["node", tf.name], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=60)
+finally:
+    os.unlink(tf.name)
+
+print("--- smoke 输出 ---")
+print(r.stdout.strip()[:2500])
+if r.stderr.strip():
+    print("--- smoke stderr ---")
+    print(r.stderr.strip()[:900])
+if r.returncode != 0 or "SMOKE_SEARCH_DONE" not in (r.stdout or ""):
+    sys.exit("✗ 搜索 smoke 失败")
+if "fails=0" not in r.stdout:
+    sys.exit("✗ 有用例没过")
+print()
+print("✓ 搜索 smoke 全过")

@@ -226,6 +226,10 @@
   }
 
   function reload() {
+    // v1.6.37：列表刷新就是服务端内容变了，搜索索引必须失效。
+    //   加在这里而不是四处调用点各写一行 —— 以后新增写操作还会漏，漏了的
+    //   表现是「搜到已删除的文件，点进去 404」，那种问题用户很难说清。
+    invalidateSearchIndex();
     if (typeof window._reload === 'function') { window._reload(curPath()); }
   }
 
@@ -1361,6 +1365,219 @@
     '  <span class="oka-hint">已选 <span id="oka-sel-count" class="badge">0</span> 项 &middot; 点文件名左侧区域即可选中 &middot; 点名称进入文件夹 / 预览文件 &middot; 每行下载按钮可下载文件或整个文件夹</span>',
     '</span>'
   ].join('\n');
+
+  // v1.6.37 全库搜索：服务端没有搜索接口（只有 list/download/upload/
+  //   create/move/delete + 插件的 /oka-raw），所以在网页端递归拉全目录树、
+  //   本地过滤。输入框放工具栏，结果是浮层（不占文档流，和通知浮层一致）。
+  var HTML_SEARCH = [
+    '<div id="oka-search-wrap" style="display:none">',
+    '  <div class="oka-search-head">',
+    '    <span class="oka-search-title">搜索结果</span>',
+    '    <span id="oka-search-stat" class="oka-hint"></span>',
+    '    <button type="button" class="oka-search-close" id="oka-search-close">&times;</button>',
+    '  </div>',
+    '  <div id="oka-search-list" class="oka-search-list"></div>',
+    '</div>'
+  ].join('\n');
+
+  var HTML_SEARCH_BOX = [
+    '<span class="oka-search-box">',
+    '  <input type="search" id="oka-search-input" class="oka-search-input"',
+    '         placeholder="搜索文件 / 目录（全库）" autocomplete="off" spellcheck="false">',
+    '  <span id="oka-search-prog" class="oka-search-prog" style="display:none"></span>',
+    '</span>'
+  ].join('\n');
+
+  // =====================================================================
+  // v1.6.37 全库文件搜索
+  //
+  // 服务端没有搜索接口，所以：递归拉全目录树 → 本地过滤。
+  // 复用 collectTree（zip 打包已在用，防环/depth/JSON 校验都经过真实验证）。
+  //
+  // 四个设计点，每个都对应一个具体的坑：
+  //   ① 索引缓存 5 分钟，且上传/删除/移动后主动失效。
+  //      不失效的后果：用户搜到已删除的文件，点进去 404。
+  //   ② 输入防抖 400ms。边打边搜 = 连续打击服务端 + 白烧 CPU。
+  //   ③ 扫描时显示已扫目录数。不反馈 = 「点了没反应」（v1.6.36 刚栽过）。
+  //   ④ 结果点击：目录跳转、文件下载。与列表行的既有行为一致，
+  //      不另造一套交互，用户不用重新学。
+  //
+  // 数据形态：collectTree 返回 {dirs:[相对路径], files:[{path, name}]}。
+  // 注意 files[].name 是相对路径、files[].path 是全路径；dirs 只有相对
+  // 路径，所以目录我另存 {rel, path}，否则搜到目录后没法跳转。
+  // =====================================================================
+  var searchIndex = null;      // {at: 时间戳, files: [], dirs: [], root: '/'}
+  var searchIndexing = null;   // 正在进行的索引 Promise（并发去重）
+  var searchSeq = 0;          // 请求序号：只认最后一次输入的结果
+  var SEARCH_TTL = 5 * 60 * 1000;
+  var SEARCH_DEBOUNCE = 400;
+
+  function invalidateSearchIndex() {
+    searchIndex = null;
+  }
+
+
+  function buildSearchIndex() {
+    if (searchIndexing) { return searchIndexing; }
+    var root = currentDirPath();
+    var prog = document.getElementById('oka-search-prog');
+    var scanned = 0;
+    if (prog) { prog.style.display = ''; prog.textContent = '扫描中…'; }
+    searchIndexing = collectTree(root, '', { dirs: [], files: [] }, 0, {})
+      .then(function (acc) {
+        // 目录要补上全路径，否则搜到了也跳不过去
+        var dirs = [];
+        for (var i = 0; i < acc.dirs.length; i++) {
+          var rel = acc.dirs[i];
+          dirs.push({ rel: rel, path: root + rel });
+        }
+        if (prog) { prog.style.display = 'none'; }
+        searchIndex = { at: Date.now(), files: acc.files, dirs: dirs, root: root };
+        searchIndexing = null;
+        return searchIndex;
+      }, function (err) {
+        if (prog) { prog.style.display = 'none'; }
+        searchIndexing = null;
+        throw err;
+      });
+    return searchIndexing;
+  }
+
+  function currentDirPath() {
+    // 原页面用 _path 记录当前目录；取不到就退回根
+    if (typeof window._path === 'string' && window._path) { return window._path; }
+    return '/';
+  }
+
+  function runSearch(q) {
+    var box = document.getElementById('oka-search-wrap');
+    if (!box) { return; }
+    q = String(q || '').trim();
+    if (q.length < 1) {
+      box.style.display = 'none';
+      return;
+    }
+    box.style.display = '';
+    var list = document.getElementById('oka-search-list');
+    var stat = document.getElementById('oka-search-stat');
+    var seq = ++searchSeq;
+
+    function fill(ix) {
+      // 输入已经又变了：这次结果作废，不要盖掉新的
+      if (seq !== searchSeq) { return; }
+      var lq = q.toLowerCase();
+      var hits = [];
+      var i;
+      for (i = 0; i < ix.files.length; i++) {
+        var f = ix.files[i];
+        if (f.name.toLowerCase().indexOf(lq) >= 0) {
+          hits.push({ isDir: false, label: f.name, path: f.path });
+        }
+      }
+      for (i = 0; i < ix.dirs.length; i++) {
+        var dr = ix.dirs[i];
+        if (dr.rel.toLowerCase().indexOf(lq) >= 0) {
+          hits.push({ isDir: true, label: dr.rel, path: dr.path });
+        }
+      }
+      // 目录优先，再各自按路径深度（浅的在前）—— 用户通常要的是近处的
+      hits.sort(function (a, b) {
+        if (a.isDir !== b.isDir) { return a.isDir ? -1 : 1; }
+        return a.path.split('/').length - b.path.split('/').length;
+      });
+      if (hits.length > 200) { hits = hits.slice(0, 200); }
+      if (stat) {
+        stat.textContent = hits.length + ' 项' +
+          (hits.length >= 200 ? '（已截断）' : '') + ' · 索引 ' +
+          ix.files.length + ' 文件 / ' + ix.dirs.length + ' 目录';
+      }
+      if (list) {
+        if (!hits.length) {
+          list.innerHTML = '<div class="oka-search-empty">没有匹配项</div>';
+          return;
+        }
+        var html = [];
+        for (i = 0; i < hits.length; i++) {
+          var h = hits[i];
+          html.push(
+            '<div class="oka-search-item" data-path="' + esc(h.path) + '" ' +
+            'data-dir="' + (h.isDir ? '1' : '0') + '">' +
+            '<span class="oka-search-icon">' + (h.isDir ? '📁' : '📄') + '</span>' +
+            '<span class="oka-search-name">' + esc(h.label) + '</span>' +
+            '</div>'
+          );
+        }
+        list.innerHTML = html.join('');
+      }
+    }
+
+    function fresh() {
+      return buildSearchIndex().then(function (ix) {
+        fill(ix);
+      }, function (err) {
+        if (seq !== searchSeq) { return; }
+        if (stat) { stat.textContent = '扫描失败：' + (err && err.message ? err.message : err); }
+      });
+    }
+
+    // ★ 两条路径都必须返回 Promise。缓存命中那条是同步填充，早年我写成了
+    //   「fill 完就结束、没有 return」—— 调用方 runSearch(...).then(...)
+    //   会直接 TypeError: Cannot read properties of undefined。这个 bug 是
+    //   smoke test 抓到的（见 devkit/smoke-search.py），肉眼审不出来。
+    if (searchIndex && (Date.now() - searchIndex.at) < SEARCH_TTL) {
+      fill(searchIndex);
+      return Promise.resolve();
+    }
+    if (stat) { stat.textContent = '正在建立索引…'; }
+    return fresh();
+  }
+
+  function bindSearch() {
+    var input = document.getElementById('oka-search-input');
+    var box = document.getElementById('oka-search-wrap');
+    var timer = null;
+    if (input) {
+      input.addEventListener('input', function () {
+        if (timer) { clearTimeout(timer); }
+        var v = input.value;
+        timer = setTimeout(function () { runSearch(v); }, SEARCH_DEBOUNCE);
+      });
+      // Esc 关闭，符合浮层惯例
+      input.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' || e.keyCode === 27) {
+          input.value = ''; runSearch('');
+          input.blur();
+        }
+      });
+    }
+    var close = document.getElementById('oka-search-close');
+    if (close) {
+      close.addEventListener('click', function () {
+        box.style.display = 'none';
+        if (input) { input.value = ''; }
+      });
+    }
+    // 事件委托：结果列表每次 innerHTML 重建，逐个绑等于每次重绑
+    var list = document.getElementById('oka-search-list');
+    if (list) {
+      list.addEventListener('click', function (e) {
+        var t = e.target;
+        while (t && t !== list && !(t.className &&
+               String(t.className).indexOf('oka-search-item') >= 0)) { t = t.parentNode; }
+        if (!t || t === list) { return; }
+        var p = t.getAttribute('data-path');
+        var isDir = t.getAttribute('data-dir') === '1';
+        if (!p) { return; }
+        if (isDir) {
+          // 目录：走原页面的导航（与点列表行走目录同一路径）
+          if (typeof window._reload === 'function') { window._reload(p); }
+          box.style.display = 'none';
+        } else {
+          downloadItem({ path: p, name: p.split('/').pop(), size: null });
+        }
+      });
+    }
+  }
 
   // v1.6.31 通知历史面板：常驻入口（铃铛 + 徽标）+ 列表 + 一键清空。
   // 独立于浮层 —— 浮层是"正在发生"，这里是"曾经发生"。
@@ -2932,6 +3149,12 @@
 
       // 列表工具塞进原 .btn-toolbar，与原按钮同一行，不新增行
       $('.btn-toolbar').first().append(HTML_LIST_TOOLS);
+      // v1.6.37 搜索框。放工具栏末尾（批量操作栏右边），不打乱原有按钮。
+      $('.btn-toolbar').first().append(HTML_SEARCH_BOX);
+      if (!document.getElementById('oka-search-wrap')) {
+        $('body').append(HTML_SEARCH);
+        bindSearch();
+      }
       $('body').append(HTML_OVERLAY);
       $('body').append(HTML_PREVIEW);
       // 关闭预览：停掉媒体播放 + 释放 Blob URL，反复预览不会累积内存。
