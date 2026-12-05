@@ -1406,6 +1406,29 @@
   // 注意 files[].name 是相对路径、files[].path 是全路径；dirs 只有相对
   // 路径，所以目录我另存 {rel, path}，否则搜到目录后没法跳转。
   // =====================================================================
+  // 量一次 fixed 是否真的相对视口：先记坐标，滚 1px 再比。
+  // 坐标变了 = 被祖先包含块绑架（祖先有 transform / filter / perspective /
+  // will-change / contain:paint）。此时把它 reparent 到 <html> 下再量。
+  // v1.6.39 装机反馈「搜索框跟随页面往下走」就是这类问题。
+  function ensureTrulyFixed(id) {
+    var el = document.getElementById(id);
+    if (!el) { return; }
+    function pinned() {
+      var a = el.getBoundingClientRect().top;
+      window.scrollBy(0, 1);
+      var b = el.getBoundingClientRect().top;
+      window.scrollBy(0, -1);
+      return Math.abs(a - b) < 0.5;
+    }
+    if (pinned()) { return; }
+    try {
+      while (el.parentNode && el.parentNode !== document.documentElement) {
+        el.parentNode.removeChild(el);
+        document.documentElement.appendChild(el);
+      }
+    } catch (e) { return; }
+  }
+
   var searchIndex = null;      // {at: 时间戳, files: [], dirs: [], root: '/'}
   var searchIndexing = null;   // 正在进行的索引 Promise（并发去重）
   var searchSeq = 0;          // 请求序号：只认最后一次输入的结果
@@ -3172,8 +3195,19 @@
 
       // 列表工具塞进原 .btn-toolbar，与原按钮同一行，不新增行
       $('.btn-toolbar').first().append(HTML_LIST_TOOLS);
-      // v1.6.37 搜索框。放工具栏末尾（批量操作栏右边），不打乱原有按钮。
-      $('.btn-toolbar').first().append(HTML_SEARCH_BOX);
+      // v1.6.37 搜索框挂在工具栏末尾 —— v1.6.38 装机反馈「把文件列表顶下去」
+      //   （给 .btn-toolbar 加了高度）。v1.6.39 又反馈「跟随往下走」——因为
+      //   它**还在工具栏里**：v1.6.38 那次改动其实没落盘（补丁在中途锚点
+      //   失配后退出，而写盘在脚本末尾），我看了 CSS 就以为改好了。
+      //
+      //   真正该做的两件事：
+      //     ① 挂到 body 而不是工具栏 —— 不占文档流，列表不下移；
+      //     ② CSS 用 position:fixed 才能真正钉在视口右上角、不随页面滚动。
+      $('body').append(HTML_SEARCH_BOX);
+      // v1.6.39：挂载后量一次 fixed 是否真的相对视口。若被祖先包含块绑架
+      //   （祖先有 transform/filter/will-change），坐标会随滚动变 —— 表现就是
+      //   用户反馈的「搜索框跟随页面往下走」。此时自动 reparent 到 <html>。
+      ensureTrulyFixed('oka-search-box');
       if (!document.getElementById('oka-search-wrap')) {
         $('body').append(HTML_SEARCH);
         bindSearch();

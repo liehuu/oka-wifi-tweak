@@ -161,6 +161,15 @@ chain([
     T("goto 目录拼接带尾斜杠", js.indexOf("join('/') + '/'") >= 0);
     T("downloadItem 不再传 size:null", js.indexOf("size: null") < 0);
     T("downloadItem 传 size:-1", js.indexOf("size: -1") >= 0);
+    // v1.6.39 装机反馈「搜索框跟随页面往下走」：根因是 v1.6.38 那次
+    //   「移出工具栏」的补丁中途锚点失配退出，写盘在脚本末尾，所以从未
+    //   落盘 —— 搜索框一直在 .btn-toolbar 里。判据必须钉住挂载点。
+    T("搜索框不挂在 .btn-toolbar",
+      js.indexOf("append(HTML_SEARCH_BOX)") >= 0 &&
+      js.indexOf("btn-toolbar').first().append(HTML_SEARCH_BOX)") < 0);
+    T("搜索框挂在 body", js.indexOf("body').append(HTML_SEARCH_BOX)") >= 0);
+    T("挂载后做 fixed 自检",
+      js.indexOf("ensureTrulyFixed('oka-search-box')") >= 0);
     return Promise.resolve();
   }
 ]);
