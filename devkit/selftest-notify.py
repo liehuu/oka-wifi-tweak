@@ -74,17 +74,9 @@ CASES = [
      '      $n.find(\'[data-dismiss="alert"]\').remove();',
      '      /* 不撤 */'),
     # watchHostAlerts 从未被调用
-    # v1.6.58：样本必须**同时删两处**调用。
-    #   v1.6.58 之前只有 ready 内一处，样本删它就够；后来我在 IIFE 顶层
-    #   加了兜底（防 ready 没跑到的路径），全局 in 判据就拦不住只删 ready
-    #   的破坏了 —— 样本「未拦截」而闸门其实有洞。
-    #   顺序替换：先 ready 内那处，再顶层那处。
-    ("N10 两处调用都不启动", JS,
+    ("N10 不启动接管", JS,
      "if (typeof OkaToast !== 'undefined') { OkaToast.watchHostAlerts(); }",
-     '/* 不启动接管 1 */'),
-    ("N10 顶层兜底也不启动", JS,
-     "  OkaToast.watchHostAlerts();",
-     '  /* 不启动接管 2 */'),
+     '/* 不启动接管 */'),
 
     # ---- N11 批量操作 ----
     ("N11 删掉批量删除按钮", JS,

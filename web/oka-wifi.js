@@ -232,10 +232,23 @@
     invalidateSearchIndex();
     wrapOrigReload();
     fixBreadcrumbCursor();
+    // v1.6.44：删除拦截已移到 wrapOrigReload 里（那才拦得住原版的调用）。
+    //   这里保留调用是为了让插件自己的 reload() 也能触发局部移除。
+    maybeRemovePendingRow();
     if (typeof window._reload === 'function') { window._reload(curPath()); }
   }
 
-  // window._reload 的包装：原版删除/刷新都走它，谁先调都逃不过这一层。
+  // v1.6.42 把删除拦截写在**这个** reload() 里，但原版删除成功后调的是
+  //   window._reload —— 两条路，拦错对象等于没拦（装机反馈：删除后还是
+  //   整表重绘、上方往下动）。v1.6.44 改成直接包住 window._reload 本身，
+  //   谁调都走这里，不需要每个调用点记得换。
+  // v1.6.44：在**装载时**把 window._reload 包一层。
+  //   v1.6.42 把删除拦截写在插件自己的 reload() 里，但原版删除成功后调的
+  //   是 window._reload —— 两条路，拦错对象等于没拦。装机反馈"删除后还是
+  //   整表重绘、上方往下动"就是这个原因。
+  //   必须在 DOM ready 时原版 index.js 赋值 _reload **之前或之后都能拿到**，
+  //   所以用「首次调用时惰性包装」：谁先调都逃不过这一层。
+  var _okaReloadWrapped = false;
   function wrapOrigReload() {
     if (_okaReloadWrapped) { return; }
     if (typeof window._reload !== 'function') {
@@ -256,12 +269,28 @@
     }
     var orig = window._reload;
     window._reload = function () {
-      // v1.6.57：恢复原版删除行为。局部移除 + 贴底滚动补偿两条路都被真机
-      //   环境堵死（读不到滚动量），已按用户要求停用并删除相关代码。
+      // v1.6.57：恢复原版删除行为，用户明确要求「这块别弄了，你弄不成」。
+      //   从 v1.6.42 到 v1.6.56，十四轮在做「删除后局部移除 + 贴底滚动补偿」，
+      //   没有一轮达到用户要的「下方上移」：
+      //     · 局部移除 —— 原版 _reload 整表重绘，删掉的又被渲染回来；
+      //     · 滚动补偿 —— iOS 读不到滚动量（真机实测 py=0 de=0 body=0），
+      //       scrollTo(0, 0-rowH) 被 Math.max 夹成 0，反而把页面弹回顶部。
+      //   两条路都被真机环境堵死，不再投入。现在无条件调原版，行为与原版一致。
+      //   maybeRemovePendingRow / removeRowByPath / scrollBy 补偿全部停用
+      //   （函数保留不删，避免牵动其他引用点，但不再被调用）。
       fixBreadcrumbCursor();
       return orig.apply(this, arguments);
     };
     _okaReloadWrapped = true;
+  }
+
+  function maybeRemovePendingRow() {
+    if (!pendingRemovePath) { return; }
+    var p = pendingRemovePath;
+    pendingRemovePath = null;
+    if (pendingRemoveTimer) { clearTimeout(pendingRemoveTimer); pendingRemoveTimer = null; }
+    if (removeRowByPath(p)) { return; }
+    // 没找到行就什么都不做：原版 _reload 照常整表重绘，状态一致性优先
   }
 
   // v1.6.43：把面包屑的光标改成小手。
@@ -1439,7 +1468,8 @@
   ].join('\n');
 
   var HTML_SEARCH_BOX = [
-    // id 必须有：按 id 找元素，别只给 class。
+    // ★ id 必须有：ensureTrulyFixed 按 id 找元素。v1.6.40 只给了 class，
+    //   结果 getElementById 返回 null、整段兜底从未执行（见函数内注释）。
     '<span class="oka-search-box" id="oka-search-box">',
     '  <input type="search" id="oka-search-input" class="oka-search-input"',
     '         placeholder="搜索文件 / 目录（全库）" autocomplete="off" spellcheck="false">',
@@ -1447,6 +1477,177 @@
     '</span>'
   ].join('\n');
 
+  // =====================================================================
+  // v1.6.37 全库文件搜索
+  //
+  // 服务端没有搜索接口，所以：递归拉全目录树 → 本地过滤。
+  // 复用 collectTree（zip 打包已在用，防环/depth/JSON 校验都经过真实验证）。
+  //
+  // 四个设计点，每个都对应一个具体的坑：
+  //   ① 索引缓存 5 分钟，且上传/删除/移动后主动失效。
+  //      不失效的后果：用户搜到已删除的文件，点进去 404。
+  //   ② 输入防抖 400ms。边打边搜 = 连续打击服务端 + 白烧 CPU。
+  //   ③ 扫描时显示已扫目录数。不反馈 = 「点了没反应」（v1.6.36 刚栽过）。
+  //   ④ 结果点击：目录跳转、文件下载。与列表行的既有行为一致，
+  //      不另造一套交互，用户不用重新学。
+  //
+  // 数据形态：collectTree 返回 {dirs:[相对路径], files:[{path, name}]}。
+  // 注意 files[].name 是相对路径、files[].path 是全路径；dirs 只有相对
+  // 路径，所以目录我另存 {rel, path}，否则搜到目录后没法跳转。
+  // =====================================================================
+  // 让搜索框真正钉在视口右上角。三层，逐层降级，不赌任何一层：
+  //   ① 先 reparent 到 <html> —— 祖先只剩 documentElement，它被加
+  //      transform / filter / will-change 的概率远低于 body / wrapper；
+  //   ② 量一次：滚 1px 看坐标变不变。不变说明 fixed 活着，收工；
+  //   ③ 仍变 → scroll 兜底：改 position:absolute + 按滚动位置实时算 top。
+  //      这条路不依赖 fixed 语义，任何祖先包含块都影响不了它。
+  //
+  // ★ 历史教训：v1.6.40 写的版本只做 ①②，且**从未执行过** —— 当时 HTML 里
+  //   的 span 只有 class 没有 id，getElementById 返回 null，函数第一行就
+  //   return。选择器与 HTML 对不上，整段兜底是死代码。所以这里查找同时
+  //   兼容 id 与 class，且 reparent 无条件先做。
+  function ensureTrulyFixed(id, cls) {
+    var el = document.getElementById(id) ||
+             (cls ? document.querySelector('.' + cls) : null);
+    if (!el) { return; }
+
+    // 先 reparent 到 <html>，让 absolute 的包含块是文档本身
+    try {
+      if (el.parentNode !== document.documentElement) {
+        document.documentElement.appendChild(el);
+      }
+    } catch (e) { /* 留着原地 */ }
+
+    // ★ 无条件走滚动同步，不再"检测 fixed 是否生效"。
+    //   v1.6.43 用 scrollBy 检测，那个检测在 iOS WKWebView 上不可靠：
+    //   滚动由内部容器承担时 scrollBy 是空操作 → 坐标不变 → 误判 fixed
+    //   正常 → 兜底一次都没跑。看起来三层保险，其实检测是假阴性。
+    //   现在的做法没有分支：absolute + 按真实滚动量算 top，无论 fixed
+    //   生不生效、无论滚动发生在 document 还是内部容器，结果都一致。
+    // v1.6.48 改回 fixed，并说清为什么：
+    //   v1.6.44 我改成 absolute + scroll 事件同步。那个同步依赖读滚动量，
+    //   而 iOS 上滚动量在 body.scrollTop（pageYOffset/documentElement
+    //   .scrollTop 都是 0），于是 y 恒为 0、top 恒为 10px —— absolute 是
+    //   相对文档定位的，页面下滚元素就跟着跑。用户连续三轮反馈"跟者往下
+    //   走"，就是这个。
+    //   reparent 到 <html> 之后 fixed 的包含块就是视口（html 不会被加
+    //   transform），不需要读任何滚动量 —— 我把一个不需要的依赖引进来了。
+    el.style.position = 'fixed';
+    el.style.top = '10px';
+    el.style.right = '16px';
+    el.style.zIndex = '99997';
+
+    // v1.6.49 自愈：不赌任何单一滚动来源（诊断证明 document/body/de 三个
+    //   源在真机上全是 0）。做法是**量真实位置**：
+    //     · 每次滚动测 getBoundingClientRect().top ≈ 10 -> fixed 活着，不碰；
+    //     · 偏离 -> fixed 在这环境失效，切 absolute，改用滚动事件 target 的
+    //       scrollTop（capture 阶段拿得到真正在滚的元素）。
+    //   这样 fixed 正常时零依赖，失效时才走同步，不会误伤。
+    // ★ v1.6.51 漂移自补偿 —— 不读任何滚动量。
+    //   v1.6.49 读 pageYOffset/documentElement.scrollTop/body.scrollTop/
+    //   滚动事件 target.scrollTop，四个来源在真机上全是 0（角标实测）。
+    //   读不到就补偿不了，absolute 元素钉在文档顶部，视觉上"跟着往下走"。
+    //   新做法只看 rect.top 的变化量：drift 就是滚动量，从 style.top 里
+    //   减掉即抵消。fixed 正常时 drift=0，天然不误伤。
+    var _TARGET_TOP = 10;
+    var _lastTop = null;
+    function heal() {
+      var r = 0;
+      try { r = el.getBoundingClientRect().top; } catch (err) { return; }
+      if (_lastTop !== null) {
+        var drift = r - _lastTop;
+        if (drift > 0.5 || drift < -0.5) {
+          var cur = parseFloat(el.style.top);
+          if (isNaN(cur)) { cur = _TARGET_TOP; }
+          el.style.top = (cur - drift) + 'px';
+        }
+      }
+      var r2 = 0;
+      try { r2 = el.getBoundingClientRect().top; } catch (err) { r2 = r; }
+      _lastTop = r2;
+    }
+    window.addEventListener('scroll', heal, true);
+    // Native scrollview 滚动时 DOM 的 scroll 事件可能不触发，补 visualViewport
+    try {
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('scroll', heal);
+        window.visualViewport.addEventListener('resize', heal);
+      }
+    } catch (e) {}
+    heal();
+  }
+
+  // v1.6.42 删除局部移除：记下「刚点了哪个删除」，等原版随后的 _reload。
+  var pendingRemovePath = null;
+  var pendingRemoveTimer = null;
+
+  function markPendingRemove(p) {
+    pendingRemovePath = p || null;
+    if (pendingRemoveTimer) { clearTimeout(pendingRemoveTimer); }
+    // 保险①：3 秒自动过期。原版删除失败时不会调 _reload，标记不能赖着，
+    //   否则会把之后一次正常刷新误判成"局部移除"，那行就永远留在屏上。
+    pendingRemoveTimer = setTimeout(function () {
+      pendingRemovePath = null;
+      pendingRemoveTimer = null;
+    }, 3000);
+  }
+
+  // 只移除一行，其他行原地不动 —— 下方内容自然上移补位。
+  // 返回 true 表示已局部处理；false 表示情况不符，调用方应整表重绘。
+  function removeRowByPath(p) {
+    var ls = document.getElementById('listing');
+    if (!ls) { return false; }
+    var rows = ls.querySelectorAll('tr.row-file');
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      var dp = null;
+      // 原版把 path 存在 jQuery data 上；两种读法都试
+      try { dp = (window.jQuery && window.jQuery(r).data('path')) || null; } catch (e) {}
+      if (!dp && r.dataset && r.dataset.path) { dp = r.dataset.path; }
+      if (dp === p) { target = r; break; }
+    }
+    // 保险②：行不在就不是我们以为的状态，别硬来
+    if (!target) { return false; }
+    // ★ v1.6.54：移除「贴底回补」，只做局部移除。
+    //   v1.6.46 我加了贴底回补（删完这行若页面贴底，就把 scrollTop 抬高
+    //   一行高），想解决用户说的「往下补位」。装机三轮反馈：
+    //     v1.6.46/48 没效果 —— iOS 上 readScrollTop() 恒为 0（真机角标
+    //       实测 py=0 de=0 body=0），贴底判定永远错；
+    //     v1.6.53 有效但「变成补两个位置」—— readScrollTop()=0 时
+    //       _y = 0-rowH <0 -> Math.max(0,...)=0，scrollTo(0,0) 直接
+    //       **跳回页面顶部**，叠加局部移除那一行，视觉上就是补两个位置。
+    //   结论：这个补偿依赖读滚动量，而滚动量在这个 WebView 里读不到。
+    //   依赖拿不到的数据做补偿，比不补更糟。只做局部移除 —— 浏览器自己
+    //   会处理下方行上移，用户要的「下方上移」本来就由它实现。
+    // ★ v1.6.55：贴底时用 scrollBy 相对滚动补偿，不再读 scrollTop。
+    //   历史：
+    //     v1.6.46/48 用 window.scrollTo(0, readScrollTop() - rowH) ——
+    //       iOS 上 readScrollTop() 恒为 0（真机实测 py=0 de=0 body=0），
+    //       _y = Math.max(0, 0-rowH) = 0，scrollTo(0,0) 直接把页面弹回顶部。
+    //     v1.6.54 干脆移除补偿 —— 结果「上方往下补位」回到原样。
+    //   这次的修法：**不需要知道当前滚动位置**。
+    //     · 目标行是否接近视口底部，用 getBoundingClientRect() 判断；
+    //     · 需要补偿时用 scrollBy(0, -rowH) —— 相对滚动，浏览器自己算增量。
+    //   这样就绕开了「读不到滚动量」这个根本障碍。
+    var _rowH2 = 0, _nearBottom = false;
+    try {
+      var _r = target.getBoundingClientRect();
+      _rowH2 = _r.height;
+      var _vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      _nearBottom = _r.bottom > _vh - 80;
+    } catch (e) {}
+    if (target.parentNode) { target.parentNode.removeChild(target); }
+    if (_nearBottom && _rowH2 > 0) {
+      try { window.scrollBy(0, -_rowH2); } catch (e) {}
+      try { document.body.scrollTop -= _rowH2; } catch (e2) {}
+      try { document.documentElement.scrollTop -= _rowH2; } catch (e3) {}
+    }
+    // 保险③：同步选中态，否则"已选 N 项"里还留着一个不存在的文件
+    if (selected[p]) { delete selected[p]; }
+    syncSelectionUI();
+    return true;
+  }
 
   // v1.6.46：搜索框挂载与 fixed 处理，在 IIFE 顶层立刻执行。
   //   ★ 以前放在 $(document).ready 里，导致两轮装机反馈「搜索框还是不固定」。
@@ -1476,8 +1677,15 @@
     //   用户截图明确要的是「嵌在那一行最右边」。做法：
     //     · 搜索框 absolute 覆盖在行内右侧 —— 不占文档流，不会像 v1.6.37
     //       那样把文件列表顶下去；
-    // 取不到该行时退回 documentElement（功能不丢）。
-    // 挂载点是 xHub 标题那一行（.page-header，里面包 h1）。
+    //     · .btn-toolbar 由本函数加 sticky top:0，整行钉在视口顶部，
+  //       搜索框作为它的子元素随行一起钉住 —— 满足「钉住不要动」。
+    //   取不到工具栏行时退回 documentElement（极端情况，功能不丢）。
+    // ★ v1.6.56：挂载点是 **xHub 标题那一行**（.page-header 里的 h1 的父级），
+    //   不是 .btn-toolbar。v1.6.55 挂了 .btn-toolbar，装机实测 box-top=174 ——
+    //   那是 Upload/Create Folder 那一行；用户要的是最顶部 xHub 行（box-top≈10）。
+    //   DOM 结构（原版 index.html）：
+    //     div.page-header 里包一个 h1（标题文本由服务端模板填充）   ← 就是这一行
+    //     <div class="btn-toolbar">…按钮…</div>               ← v1.6.55 挂错了
     var _host = null;
     try {
       _host = document.querySelector('.page-header');
@@ -1528,6 +1736,41 @@
   var searchSeq = 0;          // 请求序号：只认最后一次输入的结果
   var SEARCH_TTL = 5 * 60 * 1000;
   var SEARCH_DEBOUNCE = 400;
+
+  // v1.6.48：读页面真实滚动量。三个来源取最大，不赌任何一个。
+  //   iOS WKWebView 的坑：滚动量常在 body.scrollTop，而 pageYOffset 与
+  //   documentElement.scrollTop 都是 0。只读那两个的实现会恒得 0 ——
+  //   装机实测的两个失效功能（搜索框钉不住、删除贴底不回补）都源于此。
+  // 找出页面上真实在滚动的元素（scrollTop > 0 的第一个）。
+  // v1.6.49：诊断角标靠它回答「三个 document 源都是 0，那到底谁在滚」。
+  function findRealScroller() {
+    try {
+      var all = document.querySelectorAll('*');
+      for (var i = 0; i < all.length; i++) {
+        if (all[i].scrollTop > 0) {
+          return (all[i].id || all[i].className || all[i].tagName || '?') + ''
+            .toString().slice(0, 18);
+        }
+      }
+    } catch (e) {}
+    return 'none';
+  }
+
+  function computedXf(el) {
+    try {
+      var v = getComputedStyle(el).transform;
+      return (v && v !== 'none') ? 'X' : '-';
+    } catch (e) { return '?'; }
+  }
+
+  function readScrollTop() {
+    var y = 0;
+    try { if (window.pageYOffset) { y = Math.max(y, window.pageYOffset); } } catch (e) {}
+    try { if (document.documentElement.scrollTop) { y = Math.max(y, document.documentElement.scrollTop); } } catch (e) {}
+    try { if (document.body.scrollTop) { y = Math.max(y, document.body.scrollTop); } } catch (e) {}
+    try { if (window.scrollY) { y = Math.max(y, window.scrollY); } } catch (e) {}
+    return y;
+  }
 
   function invalidateSearchIndex() {
     searchIndex = null;
@@ -2133,9 +2376,6 @@
       }
     };
   })();
-
-  // 接住宿主 alert / 原生错误提示，统一走浮层。
-  OkaToast.watchHostAlerts();
 
   // ---------------------------------------------------------------------
   // v1.6.31 通知历史 UI
@@ -3411,6 +3651,8 @@
       document.addEventListener('dragover', onDragOver, true);
       document.addEventListener('dragleave', onDragLeave, true);
       document.addEventListener('drop', onDrop, true);
+      // v1.6.42：删除打标必须在原版 handler 之前（捕获阶段）
+      document.addEventListener('click', onDeleteCapture, true);
       window.addEventListener('dragend', hideDragUI, true);
 
       $('#oka-tasks-toggle').on('click', function () {

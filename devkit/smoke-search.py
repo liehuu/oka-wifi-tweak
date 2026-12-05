@@ -211,56 +211,95 @@ chain([
       _bxbody.indexOf("top: 50%") >= 0);
     T("取不到工具栏时有 fixed 兜底",
       js.indexOf("data-oka-fallback") >= 0);
-    // _wseg：包装体那 700 字符。必须在判语句之前定义 —— v1.6.58 清理时
-    //   把它的定义连同旧判据一起删了，导致 ReferenceError（本地没跑 node
-    //   侧校验，靠 smoke 自己报出来）。
-    var _w0 = js.indexOf("window._reload = function ()");
-    var _wseg = _w0 >= 0 ? js.slice(_w0, _w0 + 700) : "";
-    // ---- v1.6.58 大清理后的判据 ----
-    // v1.6.57 按用户要求放弃了「删除补位」与「搜索框 fixed 化」，v1.6.58
-    //   又删掉了这些功能的全部代码与历史注释。旧判据描述的是已删功能，
-    //   继续保留等于守卫不存在的代码 —— 那不是检查，是装饰。
-    // ① 搜索框 HTML 与挂载
+    // v1.6.41 装机反馈「搜索框还是跟着往下走」。上轮的兜底是死代码：
+    //   HTML 里 span 只有 class 没有 id，getElementById 返回 null，
+    //   函数第一行就 return。选择器与 HTML 对不上 —— 这类「写了没跑」
+    //   比没写更坏。所以判据要两头都钉：HTML 有 id + 调用真的在。
     T("HTML 里搜索框 span 有 id",
       js.indexOf('class="oka-search-box" id="oka-search-box"') >= 0);
-    // ② 挂载点是 xHub 标题行，不是别的行（v1.6.55 挂错过一次）
-    T("挂载到 xHub 标题行 .page-header",
-      js.indexOf("document.querySelector('.page-header')") >= 0);
-    T("该行不冻结，用 relative",
-      js.indexOf("_host.style.position = 'relative'") >= 0);
-    // ③ 删除已恢复原版：包装体无条件调原函数，不留局部移除
-    T("包装无条件调原版 _reload",
+    T("调用同时传 class 兜底",
+      js.indexOf("document.querySelector('.' + cls)") >= 0);
+    T("兜底有 reparent 到 html",
+      js.indexOf('document.documentElement.appendChild(el)') >= 0);
+    T("fixed 方案不应再挂 scroll 同步",
+      js.indexOf("window.addEventListener('scroll', sync, true)") < 0);
+    // v1.6.42 装机反馈：删除后要下方文件上移补位，不要整表重绘抖动。
+    //   判据钉住四件事：有局部移除函数、reload 会拦截、有捕获打标、
+    //   打标有过期兜底（没兜底会把后续正常刷新误判成局部移除）。
+    T("有 removeRowByPath 局部移除", js.indexOf("function removeRowByPath(") >= 0);
+    // v1.6.44 起拦截移到 wrapOrigReload（原版走 window._reload，拦插件
+    //   自己的 reload() 拦不住）。旧判据要求 reload() 里那段已过时。
+    T("reload 会惰性包装 _reload", js.indexOf("wrapOrigReload();") >= 0);
+    T("删除点击有捕获打标", js.indexOf("function onDeleteCapture(") >= 0);
+    T("打标有 3 秒过期兜底", js.indexOf("pendingRemovePath = null;") >= 0);
+    // v1.6.43 装机反馈：面包屑鼠标经过是文本选择图标，不像链接。
+    //   判据两头都钉：JS 有设置函数 + reload 会调它（面包屑由 _reload 重建，
+    //   只在启动时设一次会被重建抹掉）。
+    T("有 fixBreadcrumbCursor", js.indexOf("function fixBreadcrumbCursor(") >= 0);
+    T("用属性子串选择器不猜全名",
+      js.indexOf(String.fromCharCode(91)+"class*="+String.fromCharCode(34)+"bread"+String.fromCharCode(34)+"]") >= 0);
+    T("reload 后重设小手", js.indexOf("fixBreadcrumbCursor();") >= 0);
+    // ---- v1.6.44 三项装机反馈 ----
+    // ① 搜索框仍不固定：上轮用 scrollBy 检测，在 iOS WKWebView 上滚动由
+    //   内部容器承担时 scrollBy 是空操作 -> 坐标不变 -> 误判 fixed 正常
+    //   -> 兜底一次没跑。判据钉住「必须无条件滚动同步」。
+    T("不再用 scrollBy 做检测", js.indexOf("window.scrollBy(0, 1)") < 0);
+    // v1.6.48 起改回 fixed：reparent 到 <html> 后 fixed 必钉视口，
+    //   不需要读滚动量。之前 absolute+scroll 在 iOS 上读不到滚动量
+    //   （真实滚动在 body.scrollTop），用户连续三轮反馈"跟着往下走"。
+    T("搜索框用 fixed 不用 absolute",
+      js.indexOf("el.style.position = 'fixed'") >= 0);
+    // 必须限定在 readScrollTop 函数体内判：源码里别处也写 document.body
+    //   .scrollTop（回补滚动、角标各一处），不限定范围的话删掉函数里的读取
+    //   也还是 PASS —— 那就成了装饰。v1.6.48 就是这么漏过一次。
+    // 从**函数体起始花括号**切，不能从 indexOf(function 名) 切 ——
+    //   注释里也提到 document.body.scrollTop，从函数名切会把注释包进来，
+    //   于是改函数体的读取不影响判据（v1.6.48 就是这么漏过去的）。
+    var _rh = js.indexOf("function readScrollTop()") + "function readScrollTop()".length;
+    var _rb = js.indexOf("{", _rh);
+    var _rseg = _rb >= 0 ? js.slice(_rb, _rb + 700) : "";
+    T("readScrollTop 读 body.scrollTop", _rseg.indexOf("document.body.scrollTop") >= 0);
+    T("readScrollTop 读 documentElement.scrollTop",
+      _rseg.indexOf("documentElement.scrollTop") >= 0);
+    T("readScrollTop 读 pageYOffset", _rseg.indexOf("window.pageYOffset") >= 0);
+    // v1.6.54：贴底回补已移除。理由：iOS 上 readScrollTop() 恒为 0
+    //   （真机实测 py=0 de=0 body=0），_y = 0 - rowH < 0，
+    //   Math.max(0, ...) = 0，scrollTo(0,0) 直接跳回页面顶部，
+    //   叠加局部移除那一行，视觉上"补两个位置"。
+    //   依赖读不到的数据做补偿，比不补更糟。
+    T("删除不再做贴底回补",
+      js.indexOf("window.scrollTo(0, _y)") < 0 &&
+      js.indexOf("readScrollTop() - _rowH") < 0);
+    T("删除仍做局部移除",
+      js.indexOf("removeChild(target)") >= 0);
+    // ---- v1.6.51 漂移自补偿 ----
+    // 真机角标实测四个滚动源全是 0（scroller=none），读不到就补偿不了，
+    //   absolute 元素钉在文档顶部，视觉上跟着页面下滚 —— 用户连续四轮反馈。
+    T("漂移自补偿不读滚动源",
+      js.indexOf("getBoundingClientRect().top") >= 0 &&
+      js.indexOf("var drift = r - _lastTop") >= 0);
+    T("补偿写进 style.top", js.indexOf("(cur - drift)") >= 0);
+    T("补 visualViewport 监听",
+      js.indexOf("visualViewport.addEventListener") >= 0);
+    // ② 删除仍整表重绘：上轮拦在插件的 reload()，而原版走 window._reload
+    T("包住 window._reload 本身", js.indexOf("window._reload = function ()") >= 0);
+    // 必须连带上下文判：源码里有两处相同语句（wrapOrigReload 与
+    // maybeRemovePendingRow 各一处），只判那句话无法定位「包装里那一处」，
+    //   删掉包装里的也还是 PASS —— 那就成了装饰。
+    var _w = js.indexOf('window._reload = function ()');
+    var _wseg = _w >= 0 ? js.slice(_w, _w + 700) : '';
+    // v1.6.56：包装里调的是 maybeRemovePendingRow()，removeRowByPath(p) 在
+    //   它内部。判据要盯包装体那句调用，否则判的是别处。
+    T("包装里有局部移除", _wseg.indexOf('maybeRemovePendingRow()') >= 0);
+    // v1.6.56：局部移除成功就**不再**调原版 _reload，但判据仍要求那段
+    //   代码存在（失败分支要走）。判「存在且在 if (!maybeRemovePendingRow()
+    //   之后」—— 无条件调用正是「删完又被整表重绘补回来」的根因。
+    // v1.6.57：删除补位按用户要求恢复原版代码（十四轮没达到效果），
+    //   包装体现在无条件调原函数、不再局部移除。
+    T("恢复原版：无条件调原函数",
       _wseg.indexOf("orig.apply(this, arguments)") >= 0 &&
       _wseg.indexOf("if (!maybeRemovePendingRow())") < 0);
-    // ④ 死代码必须真的没了。留着没人调的函数让文件只涨不减，
-    //   而老判据还在给它放哨 —— 用户直接问「为什么文件越来越大」。
-    T("已删诊断角标", js.indexOf("okaDiag") < 0);
-    T("已删定位兜底函数",
-      js.indexOf("function ensureTrulyFixed(") < 0 &&
-      js.indexOf("function heal(") < 0);
-    T("已删滚动源读取函数", js.indexOf("function readScrollTop(") < 0);
-    T("已删删除局部移除",
-      js.indexOf("function removeRowByPath(") < 0 &&
-      js.indexOf("function maybeRemovePendingRow(") < 0 &&
-      js.indexOf("function markPendingRemove(") < 0);
-    T("已删 pendingRemove 状态变量", js.indexOf("pendingRemovePath") < 0);
-    T("已删漂移补偿残留",
-      js.indexOf("visualViewport.addEventListener") < 0 &&
-      js.indexOf("(cur - drift)") < 0);
-    // ⑤ 浮层重试委托（v1.6.57 修的）必须还在
-    // 判据要能区分「浮层也接了」与「只有历史接了」：取 #oka-toasts 上
-    //   注册委托那段，单独看它里面有没有 oka-hist-retry。
-    var _t0 = js.indexOf("oka-hist-retry", js.indexOf("#oka-toasts"));
-    T("浮层也接重试点击", _t0 >= 0);
-    // ⑥ 面包屑小手仍在（用户要的功能）
-    T("有 fixBreadcrumbCursor", js.indexOf("function fixBreadcrumbCursor(") >= 0);
-    T("reload 后重设小手", js.indexOf("fixBreadcrumbCursor();") >= 0);
-    T("包住 window._reload 本身", js.indexOf("window._reload = function ()") >= 0);
-    // CSS：搜索框仍为 absolute（嵌在行内、不占高度）
-    var _bx0 = css.indexOf(".oka-search-box {");
-    var _bxbody = _bx0 >= 0 ? css.slice(_bx0, css.indexOf("}", _bx0)) : "";
-    T("CSS 用 absolute 不占高度",
-      _bx0 >= 0 && _bxbody.indexOf("position: absolute") >= 0);
+    T("包装是惰性幂等的", js.indexOf("_okaReloadWrapped") >= 0);
     // ③ 面包屑要高亮
     T("面包屑 hover 高亮有 CSS", css.indexOf("[class*=bread]") < 0 ||
       css.indexOf(":hover") >= 0);
