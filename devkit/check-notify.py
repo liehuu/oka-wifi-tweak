@@ -181,8 +181,14 @@ def main():
     elif "new MutationObserver" not in _wb:
         fails.append("N10 js: watchHostAlerts() 里没有 new MutationObserver - 接管没启动，"
                      "原页面的通知照旧堆在文档流里把列表往下顶")
-    if not re.search(r"OkaToast\.watchHostAlerts\(\);", code):
-        fails.append("N10 js: 缺 OkaToast.watchHostAlerts(); 调用 - 接管从未被启动")
+    # v1.6.58：要求两处调用。原判据只 re.search「存在」—— v1.6.58 补了
+    #   IIFE 顶层兜底后，只删 ready 内那处的破坏样本仍能 PASS，闸门有形同
+    #   虚设（selftest 报「未被拦截」两次才发现）。
+    _nwa = len(re.findall(r"OkaToast\.watchHostAlerts\(\);", code))
+    if _nwa < 2:
+        fails.append("N10 js: OkaToast.watchHostAlerts 调用只有 " + str(_nwa)
+                     + " 处，应有 ready 内主调用与顶层兜底两处"
+                     + " —— 删掉任一处都会让接管在某些路径下不启动")
     if "function adopt(" not in code:
         fails.append("N10 js: 缺 adopt() - 没有真正的接管逻辑")
     # 接管必须去重（截图里同文案重复 4 次，应合并成 x4）
