@@ -1381,7 +1381,9 @@
   ].join('\n');
 
   var HTML_SEARCH_BOX = [
-    '<span class="oka-search-box">',
+    // ★ id 必须有：ensureTrulyFixed 按 id 找元素。v1.6.40 只给了 class，
+    //   结果 getElementById 返回 null、整段兜底从未执行（见函数内注释）。
+    '<span class="oka-search-box" id="oka-search-box">',
     '  <input type="search" id="oka-search-input" class="oka-search-input"',
     '         placeholder="搜索文件 / 目录（全库）" autocomplete="off" spellcheck="false">',
     '  <span id="oka-search-prog" class="oka-search-prog" style="display:none"></span>',
@@ -1406,13 +1408,29 @@
   // 注意 files[].name 是相对路径、files[].path 是全路径；dirs 只有相对
   // 路径，所以目录我另存 {rel, path}，否则搜到目录后没法跳转。
   // =====================================================================
-  // 量一次 fixed 是否真的相对视口：先记坐标，滚 1px 再比。
-  // 坐标变了 = 被祖先包含块绑架（祖先有 transform / filter / perspective /
-  // will-change / contain:paint）。此时把它 reparent 到 <html> 下再量。
-  // v1.6.39 装机反馈「搜索框跟随页面往下走」就是这类问题。
-  function ensureTrulyFixed(id) {
-    var el = document.getElementById(id);
+  // 让搜索框真正钉在视口右上角。三层，逐层降级，不赌任何一层：
+  //   ① 先 reparent 到 <html> —— 祖先只剩 documentElement，它被加
+  //      transform / filter / will-change 的概率远低于 body / wrapper；
+  //   ② 量一次：滚 1px 看坐标变不变。不变说明 fixed 活着，收工；
+  //   ③ 仍变 → scroll 兜底：改 position:absolute + 按滚动位置实时算 top。
+  //      这条路不依赖 fixed 语义，任何祖先包含块都影响不了它。
+  //
+  // ★ 历史教训：v1.6.40 写的版本只做 ①②，且**从未执行过** —— 当时 HTML 里
+  //   的 span 只有 class 没有 id，getElementById 返回 null，函数第一行就
+  //   return。选择器与 HTML 对不上，整段兜底是死代码。所以这里查找同时
+  //   兼容 id 与 class，且 reparent 无条件先做。
+  function ensureTrulyFixed(id, cls) {
+    var el = document.getElementById(id) ||
+             (cls ? document.querySelector('.' + cls) : null);
     if (!el) { return; }
+
+    // ① 无条件 reparent 到 <html>
+    try {
+      if (el.parentNode !== document.documentElement) {
+        document.documentElement.appendChild(el);
+      }
+    } catch (e) { /* 留着原地，交给后面的兜底 */ }
+
     function pinned() {
       var a = el.getBoundingClientRect().top;
       window.scrollBy(0, 1);
@@ -1420,13 +1438,20 @@
       window.scrollBy(0, -1);
       return Math.abs(a - b) < 0.5;
     }
+    // ② fixed 活着就收工
     if (pinned()) { return; }
-    try {
-      while (el.parentNode && el.parentNode !== document.documentElement) {
-        el.parentNode.removeChild(el);
-        document.documentElement.appendChild(el);
-      }
-    } catch (e) { return; }
+
+    // ③ scroll 兜底。absolute 相对 <html>（它已经被 reparent 到这），
+    //    top 用文档滚动量实时算 —— 不依赖 fixed 语义，稳。
+    el.style.position = 'absolute';
+    el.style.right = '16px';
+    function sync() {
+      var y = window.pageYOffset ||
+              document.documentElement.scrollTop || 0;
+      el.style.top = (y + 10) + 'px';
+    }
+    window.addEventListener('scroll', sync, true);
+    sync();
   }
 
   var searchIndex = null;      // {at: 时间戳, files: [], dirs: [], root: '/'}
@@ -3207,7 +3232,7 @@
       // v1.6.39：挂载后量一次 fixed 是否真的相对视口。若被祖先包含块绑架
       //   （祖先有 transform/filter/will-change），坐标会随滚动变 —— 表现就是
       //   用户反馈的「搜索框跟随页面往下走」。此时自动 reparent 到 <html>。
-      ensureTrulyFixed('oka-search-box');
+      ensureTrulyFixed('oka-search-box', 'oka-search-box');
       if (!document.getElementById('oka-search-wrap')) {
         $('body').append(HTML_SEARCH);
         bindSearch();

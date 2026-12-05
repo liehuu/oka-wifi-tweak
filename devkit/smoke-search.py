@@ -169,7 +169,20 @@ chain([
       js.indexOf("btn-toolbar').first().append(HTML_SEARCH_BOX)") < 0);
     T("搜索框挂在 body", js.indexOf("body').append(HTML_SEARCH_BOX)") >= 0);
     T("挂载后做 fixed 自检",
-      js.indexOf("ensureTrulyFixed('oka-search-box')") >= 0);
+      js.indexOf("ensureTrulyFixed('oka-search-box', 'oka-search-box')") >= 0);
+    // v1.6.41 装机反馈「搜索框还是跟着往下走」。上轮的兜底是死代码：
+    //   HTML 里 span 只有 class 没有 id，getElementById 返回 null，
+    //   函数第一行就 return。选择器与 HTML 对不上 —— 这类「写了没跑」
+    //   比没写更坏。所以判据要两头都钉：HTML 有 id + 调用真的在。
+    T("HTML 里搜索框 span 有 id",
+      js.indexOf('class="oka-search-box" id="oka-search-box"') >= 0);
+    T("调用同时传 class 兜底",
+      js.indexOf("document.querySelector('.' + cls)") >= 0);
+    T("兜底有 reparent 到 html",
+      js.indexOf('document.documentElement.appendChild(el)') >= 0);
+    T("兜底有 scroll 实时同步兜底",
+      js.indexOf("el.style.position = 'absolute'") >= 0 &&
+      js.indexOf("window.addEventListener('scroll', sync, true)") >= 0);
     return Promise.resolve();
   }
 ]);
