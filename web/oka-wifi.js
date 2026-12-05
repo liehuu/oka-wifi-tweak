@@ -252,29 +252,27 @@
   function wrapOrigReload() {
     if (_okaReloadWrapped) { return; }
     if (typeof window._reload !== 'function') {
-      // v1.6.49：原版 _reload 是在它自己的 ready 回调里赋值的，而本脚本在
-      //   IIFE 顶层跑得更早。旧代码直接 return 且**再不重试** —— 于是角标
-      //   报 reload-wrapped=No、删除拦截从未挂上。
-      // 修法：轮询重试（最多 40 次 × 100ms = 4 秒，覆盖 ready 与懒初始化）。
+      // v1.6.53：**永不放弃**轮询。
+      //   v1.6.49 给过 40 次 × 100ms = 4 秒上限，装机实测  是
+      //   exists 但 wrapped 仍是 NO —— 说明原版赋值晚于 4 秒，轮询提前
+      //   收工，之后永远错过。
+      //   改成：前 60 次每 100ms（覆盖 ready），之后每 800ms 一直试。
+      //   成本只是一次 typeof 检查，可忽略。
       var _tries = (wrapOrigReload._tries || 0);
-      if (_tries < 40) {
-        wrapOrigReload._tries = _tries + 1;
+      wrapOrigReload._tries = _tries + 1;
+      if (_tries < 60) {
         setTimeout(wrapOrigReload, 100);
+      } else if (_tries < 100000) {
+        setTimeout(wrapOrigReload, 800);
       }
       return;
     }
     var orig = window._reload;
     window._reload = function () {
-      var p = pendingRemovePath;
-      if (p) {
-        pendingRemovePath = null;
-        if (pendingRemoveTimer) {
-          clearTimeout(pendingRemoveTimer);
-          pendingRemoveTimer = null;
-        }
-        // INJ:
-        // 行不在就照常整表重绘，状态一致性优先
-      }
+      // ★ v1.6.53：这里必须调 maybeRemovePendingRow()。
+      //   上一版这块被清空了（只剩注释），包装挂上也不会局部移除 ——
+      //   用户反馈「删除后还是上方往下补位」正是这个。
+      maybeRemovePendingRow();
       fixBreadcrumbCursor();
       return orig.apply(this, arguments);
     };
@@ -3495,6 +3493,13 @@
   //   SEARCH_DEBOUNCE。放前面会拿到 undefined，setTimeout(fn, undefined)
   //   等于不做防抖，每敲一下就打一次服务端。
   mountSearchBox();
+
+  // ★ v1.6.53：必须在顶层直接调 wrapOrigReload()。
+  //   v1.6.52 我就写了这一行，但**没能落到文件里**（替换后被后续步骤覆盖），
+  //   所以装机后角标仍是 reload-wrapped=NO。
+  //   只写在 reload() 里没用：reload() 是插件自己的函数，原版删除成功后
+  //   走 window._reload，另一条路 —— 从来触发不到这里。
+  wrapOrigReload();
 
   // ---- v1.6.47 诊断角标 ----
   // 连续三轮"改动进了产物但用户看不到效果"，无法从这边区分是没装新包、
