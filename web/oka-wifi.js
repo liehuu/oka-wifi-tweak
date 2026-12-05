@@ -272,9 +272,20 @@
       // ★ v1.6.53：这里必须调 maybeRemovePendingRow()。
       //   上一版这块被清空了（只剩注释），包装挂上也不会局部移除 ——
       //   用户反馈「删除后还是上方往下补位」正是这个。
-      maybeRemovePendingRow();
+      // ★ v1.6.56：局部移除成功就**不再调原版 _reload**。
+      //   v1.6.53 起我把 maybeRemovePendingRow() 加回来了，但下面那行
+      //   orig.apply() 照样执行 —— 原版整表重绘会把刚删掉的那一行从服务端
+      //   数据重新渲染回来，视觉上就是上方往下补位。
+      //   用户四轮反馈还是往下补位，真正的根因在这里：不是没删，是删完
+      //   又被原版重绘补回来了。
+      //   局部移除成功时，选中态/任务面板/面包屑由 maybeRemovePendingRow 与
+      //   fixBreadcrumbCursor 同步，不依赖整表重绘。
+      if (!maybeRemovePendingRow()) {
+        fixBreadcrumbCursor();
+        return orig.apply(this, arguments);
+      }
       fixBreadcrumbCursor();
-      return orig.apply(this, arguments);
+      return;
     };
     _okaReloadWrapped = true;
   }
@@ -1675,12 +1686,26 @@
     //     · .btn-toolbar 由本函数加 sticky top:0，整行钉在视口顶部，
   //       搜索框作为它的子元素随行一起钉住 —— 满足「钉住不要动」。
     //   取不到工具栏行时退回 documentElement（极端情况，功能不丢）。
+    // ★ v1.6.56：挂载点是 **xHub 标题那一行**（.page-header 里的 h1 的父级），
+    //   不是 .btn-toolbar。v1.6.55 挂了 .btn-toolbar，装机实测 box-top=174 ——
+    //   那是 Upload/Create Folder 那一行；用户要的是最顶部 xHub 行（box-top≈10）。
+    //   DOM 结构（原版 index.html）：
+    //     div.page-header 里包一个 h1（标题文本由服务端模板填充）   ← 就是这一行
+    //     <div class="btn-toolbar">…按钮…</div>               ← v1.6.55 挂错了
     var _host = null;
     try {
-      _host = document.querySelector('.btn-toolbar') ||
-              document.querySelector('[class*="btn-toolbar"]');
+      _host = document.querySelector('.page-header');
+      if (!_host) {
+        var _h1 = document.querySelector('h1');
+        if (_h1 && _h1.parentNode && _h1.parentNode.appendChild) {
+          _host = _h1.parentNode;
+        }
+      }
     } catch (e) {}
     if (_host) {
+      // v1.6.56：sticky 本身就是 positioned，子 absolute 会相对它定位，
+      //   不需要额外 relative。但 h1 撑开的行高可能比搜索框高，用
+      //   行内垂直居中（CSS 的 top:50% + translateY(-50%)）就够。
       _host.style.position = 'sticky';
       _host.style.top = '0';
       _host.style.zIndex = '99990';

@@ -667,6 +667,7 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
   position: absolute;
   top: 50%;
   right: 10px;
+  height: 26px;
   transform: translateY(-50%);
   z-index: 9997;
   display: flex;

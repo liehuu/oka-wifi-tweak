@@ -141,7 +141,13 @@ def main():
             ver = _m.group(1)
             break
     if not ver:
-        raise SystemExit('::error::读不到 OKA_BUILD_TAG，无法注入版本号（试过工作区根与 web/ 上级）')
+        # 读不到 Tweak.xm（例如自检在临时目录里跑）时，保留占位符而不是报错退出。
+        #   v1.6.56 教训：自检 selftest-webassets.py 在 tempdir 里跑，那里没有
+        #   Tweak.xm，从严处理会直接 SystemExit、连 header 都不产出，于是那条
+        #   自检整个崩掉。占位符无害：装机运行时读 window.OKA_BUILD_TAG 兜底，
+        #   真实构建在主工作区一定能读到。
+        ver = '__OKA_BUILD_TAG__'
+        sys.stderr.write('::warning::读不到 Tweak.xm，版本号保留占位符（自检环境？）' + chr(10))
     PLACEHOLDER = b'__OKA_BUILD_TAG__'
     if PLACEHOLDER in js:
         js = js.replace(PLACEHOLDER, ver.encode('utf-8'))

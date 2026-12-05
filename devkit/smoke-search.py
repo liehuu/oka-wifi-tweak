@@ -17,6 +17,7 @@
 import io
 L = chr(10)
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -190,14 +191,22 @@ chain([
     //   负责钉住，不再 reparent 到 <html>、不再跑 fixed 自检。
     //   用户截图明确要这个位置；同时必须不增高行高（v1.6.37 的老问题），
     //   所以判据钉三件事：挂进行内、行设 sticky、搜索框 absolute 不占高度。
-    T("搜索框挂到 .btn-toolbar",
-      js.indexOf("document.querySelector('.btn-toolbar')") >= 0);
+    // v1.6.56：挂载点是 xHub 标题那一行（.page-header），不是 .btn-toolbar。
+    //   v1.6.55 挂到 .btn-toolbar，装机实测 box-top=174 —— 那是
+    //   Upload/Create Folder 那一行，用户要的是最顶部 xHub 行。
+    //   DOM：<div class="page-header"><h1>%header%</h1></div>
+    T("搜索框挂到 xHub 标题行 .page-header",
+      js.indexOf("document.querySelector('.page-header')") >= 0);
     T("工具栏行设 sticky top:0",
       js.indexOf("_host.style.position = 'sticky'") >= 0 &&
       js.indexOf("_host.style.top = '0'") >= 0);
+    // v1.6.56：搜索框 absolute 覆盖在行内右侧，不占文档流（不增高行高）
+    var _bx0 = css.indexOf(".oka-search-box {");
+    var _bxbody = _bx0 >= 0 ? css.slice(_bx0, css.indexOf("}", _bx0)) : "";
     T("CSS 用 absolute 不占高度",
-      css.indexOf(".oka-search-box") >= 0 &&
-      /[.]oka-search-box\s*\{[^}]*position:\s*absolute/s.test(css));
+      _bx0 >= 0 &&
+      _bxbody.indexOf("position: absolute") >= 0 &&
+      _bxbody.indexOf("top: 50%") >= 0);
     T("取不到工具栏时有 fixed 兜底",
       js.indexOf("data-oka-fallback") >= 0);
     // v1.6.41 装机反馈「搜索框还是跟着往下走」。上轮的兜底是死代码：
@@ -277,8 +286,15 @@ chain([
     //   删掉包装里的也还是 PASS —— 那就成了装饰。
     var _w = js.indexOf('window._reload = function ()');
     var _wseg = _w >= 0 ? js.slice(_w, _w + 700) : '';
-    T("包装里有局部移除", _wseg.indexOf('removeRowByPath(p)') >= 0);
-    T("包装后仍调原函数", _wseg.indexOf('orig.apply(this, arguments)') >= 0);
+    // v1.6.56：包装里调的是 maybeRemovePendingRow()，removeRowByPath(p) 在
+    //   它内部。判据要盯包装体那句调用，否则判的是别处。
+    T("包装里有局部移除", _wseg.indexOf('maybeRemovePendingRow()') >= 0);
+    // v1.6.56：局部移除成功就**不再**调原版 _reload，但判据仍要求那段
+    //   代码存在（失败分支要走）。判「存在且在 if (!maybeRemovePendingRow()
+    //   之后」—— 无条件调用正是「删完又被整表重绘补回来」的根因。
+    T("局部移除失败才走原函数",
+      _wseg.indexOf("orig.apply(this, arguments)") >= 0 &&
+      _wseg.indexOf("if (!maybeRemovePendingRow())") >= 0);
     T("包装是惰性幂等的", js.indexOf("_okaReloadWrapped") >= 0);
     // ③ 面包屑要高亮
     T("面包屑 hover 高亮有 CSS", css.indexOf("[class*=bread]") < 0 ||
