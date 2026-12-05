@@ -198,9 +198,8 @@ chain([
       js.indexOf("document.querySelector('.' + cls)") >= 0);
     T("兜底有 reparent 到 html",
       js.indexOf('document.documentElement.appendChild(el)') >= 0);
-    T("兜底有 scroll 实时同步兜底",
-      js.indexOf("el.style.position = 'absolute'") >= 0 &&
-      js.indexOf("window.addEventListener('scroll', sync, true)") >= 0);
+    T("fixed 方案不应再挂 scroll 同步",
+      js.indexOf("window.addEventListener('scroll', sync, true)") < 0);
     // v1.6.42 装机反馈：删除后要下方文件上移补位，不要整表重绘抖动。
     //   判据钉住四件事：有局部移除函数、reload 会拦截、有捕获打标、
     //   打标有过期兜底（没兜底会把后续正常刷新误判成局部移除）。
@@ -222,10 +221,26 @@ chain([
     //   内部容器承担时 scrollBy 是空操作 -> 坐标不变 -> 误判 fixed 正常
     //   -> 兜底一次没跑。判据钉住「必须无条件滚动同步」。
     T("不再用 scrollBy 做检测", js.indexOf("window.scrollBy(0, 1)") < 0);
-    T("无条件 absolute + scroll 同步",
-      js.indexOf("el.style.position = 'absolute'") >= 0 &&
-      js.indexOf("window.addEventListener('scroll', sync, true)") >= 0);
-    T("滚动量按事件 target 取", js.indexOf("t.scrollTop") >= 0);
+    // v1.6.48 起改回 fixed：reparent 到 <html> 后 fixed 必钉视口，
+    //   不需要读滚动量。之前 absolute+scroll 在 iOS 上读不到滚动量
+    //   （真实滚动在 body.scrollTop），用户连续三轮反馈"跟着往下走"。
+    T("搜索框用 fixed 不用 absolute",
+      js.indexOf("el.style.position = 'fixed'") >= 0);
+    // 必须限定在 readScrollTop 函数体内判：源码里别处也写 document.body
+    //   .scrollTop（回补滚动、角标各一处），不限定范围的话删掉函数里的读取
+    //   也还是 PASS —— 那就成了装饰。v1.6.48 就是这么漏过一次。
+    // 从**函数体起始花括号**切，不能从 indexOf(function 名) 切 ——
+    //   注释里也提到 document.body.scrollTop，从函数名切会把注释包进来，
+    //   于是改函数体的读取不影响判据（v1.6.48 就是这么漏过去的）。
+    var _rh = js.indexOf("function readScrollTop()") + "function readScrollTop()".length;
+    var _rb = js.indexOf("{", _rh);
+    var _rseg = _rb >= 0 ? js.slice(_rb, _rb + 700) : "";
+    T("readScrollTop 读 body.scrollTop", _rseg.indexOf("document.body.scrollTop") >= 0);
+    T("readScrollTop 读 documentElement.scrollTop",
+      _rseg.indexOf("documentElement.scrollTop") >= 0);
+    T("readScrollTop 读 pageYOffset", _rseg.indexOf("window.pageYOffset") >= 0);
+    T("删除贴底判断用 readScrollTop",
+      js.indexOf("readScrollTop() + de.clientHeight") >= 0);
     // ② 删除仍整表重绘：上轮拦在插件的 reload()，而原版走 window._reload
     T("包住 window._reload 本身", js.indexOf("window._reload = function ()") >= 0);
     // 必须连带上下文判：源码里有两处相同语句（wrapOrigReload 与

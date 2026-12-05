@@ -1510,22 +1510,18 @@
     //   正常 → 兜底一次都没跑。看起来三层保险，其实检测是假阴性。
     //   现在的做法没有分支：absolute + 按真实滚动量算 top，无论 fixed
     //   生不生效、无论滚动发生在 document 还是内部容器，结果都一致。
-    el.style.position = 'absolute';
+    // v1.6.48 改回 fixed，并说清为什么：
+    //   v1.6.44 我改成 absolute + scroll 事件同步。那个同步依赖读滚动量，
+    //   而 iOS 上滚动量在 body.scrollTop（pageYOffset/documentElement
+    //   .scrollTop 都是 0），于是 y 恒为 0、top 恒为 10px —— absolute 是
+    //   相对文档定位的，页面下滚元素就跟着跑。用户连续三轮反馈"跟者往下
+    //   走"，就是这个。
+    //   reparent 到 <html> 之后 fixed 的包含块就是视口（html 不会被加
+    //   transform），不需要读任何滚动量 —— 我把一个不需要的依赖引进来了。
+    el.style.position = 'fixed';
+    el.style.top = '10px';
     el.style.right = '16px';
     el.style.zIndex = '99997';
-    function sync(e) {
-      // scroll 事件 capture 阶段能拿到真正滚动的那个元素
-      var t = (e && e.target) || document;
-      var y = 0;
-      if (t === document || t === window || t === document.documentElement) {
-        y = window.pageYOffset || document.documentElement.scrollTop || 0;
-      } else if (t.scrollTop) {
-        y = t.scrollTop;
-      }
-      el.style.top = (y + 10) + 'px';
-    }
-    window.addEventListener('scroll', sync, true);
-    sync();
   }
 
   // v1.6.42 删除局部移除：记下「刚点了哪个删除」，等原版随后的 _reload。
@@ -1565,16 +1561,21 @@
     //   空间浏览器只能让上方文件往下补位 —— 所以看起来方向"反了"。
     //   这不是渲染 bug，是滚动容器到底的物理约束；但我们可以主动消除约束：
     //   删完这行后如果页面本就贴底，就把 scrollTop 抬高一行高度。
+    // v1.6.48：滚动量必须用 readScrollTop()。iOS 上 pageYOffset 恒 0，
+    //   旧写法会把"离底部还远"算成"贴底"，或反过来永远算"不贴底"。
     var _atBottom = (function () {
       var de = document.documentElement;
-      var bottom = de.scrollHeight - (window.pageYOffset + de.clientHeight);
+      var bottom = de.scrollHeight - (readScrollTop() + de.clientHeight);
       return bottom < 40;
     })();
     var _rowH = 0;
     try { _rowH = target.getBoundingClientRect().height; } catch (e) {}
     if (target.parentNode) { target.parentNode.removeChild(target); }
     if (_atBottom && _rowH > 0) {
-      window.scrollTo(0, Math.max(0, (window.pageYOffset || 0) - _rowH));
+      var _y = Math.max(0, readScrollTop() - _rowH);
+      try { window.scrollTo(0, _y); } catch (e) {}
+      try { document.body.scrollTop = _y; } catch (e2) {}
+      try { document.documentElement.scrollTop = _y; } catch (e3) {}
     }
     // 保险③：同步选中态，否则"已选 N 项"里还留着一个不存在的文件
     if (selected[p]) { delete selected[p]; }
@@ -1619,6 +1620,19 @@
   var searchSeq = 0;          // 请求序号：只认最后一次输入的结果
   var SEARCH_TTL = 5 * 60 * 1000;
   var SEARCH_DEBOUNCE = 400;
+
+  // v1.6.48：读页面真实滚动量。三个来源取最大，不赌任何一个。
+  //   iOS WKWebView 的坑：滚动量常在 body.scrollTop，而 pageYOffset 与
+  //   documentElement.scrollTop 都是 0。只读那两个的实现会恒得 0 ——
+  //   装机实测的两个失效功能（搜索框钉不住、删除贴底不回补）都源于此。
+  function readScrollTop() {
+    var y = 0;
+    try { if (window.pageYOffset) { y = Math.max(y, window.pageYOffset); } } catch (e) {}
+    try { if (document.documentElement.scrollTop) { y = Math.max(y, document.documentElement.scrollTop); } } catch (e) {}
+    try { if (document.body.scrollTop) { y = Math.max(y, document.body.scrollTop); } } catch (e) {}
+    try { if (window.scrollY) { y = Math.max(y, window.scrollY); } } catch (e) {}
+    return y;
+  }
 
   function invalidateSearchIndex() {
     searchIndex = null;
@@ -3417,7 +3431,12 @@
       txt += ' | mount=' + (box ? 'ran' : 'NOT-RUN');
       txt += ' | pos=' + pos;
       txt += ' | reload-wrapped=' + (_okaReloadWrapped ? 'yes' : 'NO');
-      txt += ' | bottom-guard=' + (window.pageYOffset >= 0 ? 'loaded' : '?');
+      // v1.6.48：把三个滚动来源都打出来。iOS 上哪个才是真的，用户一 figure
+      //   就能看到 —— 不用我再猜。
+      txt += ' | scroll py=' + (window.pageYOffset || 0);
+      txt += ' de=' + (document.documentElement.scrollTop || 0);
+      txt += ' body=' + (document.body ? (document.body.scrollTop || 0) : 0);
+      txt += ' | read=' + (typeof readScrollTop === 'function' ? readScrollTop() : '?');
       var d2 = document.createElement('div');
       d2.id = 'oka-diag';
       d2.textContent = txt;
