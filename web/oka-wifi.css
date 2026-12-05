@@ -657,9 +657,27 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
    文档流 —— 和通知浮层、任务面板同一套思路。 */
 /* v1.6.39：用户明确「不要悬浮的，就固定在右上角」。去掉白底/边框/阴影，
    只保留定位 —— 看起来就是页面右上一个常驻输入框，不再像浮层。 */
+/* v1.6.55：搜索框改为嵌在 xHub 那一行（.btn-toolbar）最右边。
+   用户截图明确要这个位置。两个约束同时满足：
+     · absolute 覆盖在行内右侧 —— 不占文档流，不会把文件列表顶下去
+       （v1.6.37 挂在行内时的老问题就是增高了行高）；
+     · 滚动时不跟随 —— 由 .btn-toolbar 的 sticky top:0 负责，
+       搜索框作为它的子元素随整行钉住。 */
 .oka-search-box {
-  position: fixed; top: 10px; right: 16px; z-index: 9997;
-  display: flex; align-items: center;
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  transform: translateY(-50%);
+  z-index: 9997;
+  display: flex;
+  align-items: center;
+}
+/* 兜底：万一取不到 .btn-toolbar、搜索框被挂到 <html> 下，仍要钉在视口 */
+#oka-search-box[data-oka-fallback="1"] {
+  position: fixed !important;
+  top: 10px !important;
+  right: 16px !important;
+  transform: none !important;
 }
 .oka-search-input {
   width: 210px; height: 26px; padding: 0 24px 0 8px;

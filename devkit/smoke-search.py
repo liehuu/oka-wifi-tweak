@@ -186,8 +186,20 @@ chain([
     T("挂载发生在 IIFE 顶层而非 ready",
       js.indexOf('mountSearchBox();') >= 0 &&
       js.indexOf('function mountSearchBox()') >= 0);
-    T("挂载后做 fixed 自检",
-      js.indexOf("ensureTrulyFixed('oka-search-box', 'oka-search-box')") >= 0);
+    // v1.6.55：搜索框改为嵌在 xHub 那一行最右，由 .btn-toolbar 的 sticky
+    //   负责钉住，不再 reparent 到 <html>、不再跑 fixed 自检。
+    //   用户截图明确要这个位置；同时必须不增高行高（v1.6.37 的老问题），
+    //   所以判据钉三件事：挂进行内、行设 sticky、搜索框 absolute 不占高度。
+    T("搜索框挂到 .btn-toolbar",
+      js.indexOf("document.querySelector('.btn-toolbar')") >= 0);
+    T("工具栏行设 sticky top:0",
+      js.indexOf("_host.style.position = 'sticky'") >= 0 &&
+      js.indexOf("_host.style.top = '0'") >= 0);
+    T("CSS 用 absolute 不占高度",
+      css.indexOf(".oka-search-box") >= 0 &&
+      /[.]oka-search-box\s*\{[^}]*position:\s*absolute/s.test(css));
+    T("取不到工具栏时有 fixed 兜底",
+      js.indexOf("data-oka-fallback") >= 0);
     // v1.6.41 装机反馈「搜索框还是跟着往下走」。上轮的兜底是死代码：
     //   HTML 里 span 只有 class 没有 id，getElementById 返回 null，
     //   函数第一行就 return。选择器与 HTML 对不上 —— 这类「写了没跑」

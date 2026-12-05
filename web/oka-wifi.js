@@ -1615,7 +1615,29 @@
     //   结论：这个补偿依赖读滚动量，而滚动量在这个 WebView 里读不到。
     //   依赖拿不到的数据做补偿，比不补更糟。只做局部移除 —— 浏览器自己
     //   会处理下方行上移，用户要的「下方上移」本来就由它实现。
+    // ★ v1.6.55：贴底时用 scrollBy 相对滚动补偿，不再读 scrollTop。
+    //   历史：
+    //     v1.6.46/48 用 window.scrollTo(0, readScrollTop() - rowH) ——
+    //       iOS 上 readScrollTop() 恒为 0（真机实测 py=0 de=0 body=0），
+    //       _y = Math.max(0, 0-rowH) = 0，scrollTo(0,0) 直接把页面弹回顶部。
+    //     v1.6.54 干脆移除补偿 —— 结果「上方往下补位」回到原样。
+    //   这次的修法：**不需要知道当前滚动位置**。
+    //     · 目标行是否接近视口底部，用 getBoundingClientRect() 判断；
+    //     · 需要补偿时用 scrollBy(0, -rowH) —— 相对滚动，浏览器自己算增量。
+    //   这样就绕开了「读不到滚动量」这个根本障碍。
+    var _rowH2 = 0, _nearBottom = false;
+    try {
+      var _r = target.getBoundingClientRect();
+      _rowH2 = _r.height;
+      var _vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      _nearBottom = _r.bottom > _vh - 80;
+    } catch (e) {}
     if (target.parentNode) { target.parentNode.removeChild(target); }
+    if (_nearBottom && _rowH2 > 0) {
+      try { window.scrollBy(0, -_rowH2); } catch (e) {}
+      try { document.body.scrollTop -= _rowH2; } catch (e2) {}
+      try { document.documentElement.scrollTop -= _rowH2; } catch (e3) {}
+    }
     // 保险③：同步选中态，否则"已选 N 项"里还留着一个不存在的文件
     if (selected[p]) { delete selected[p]; }
     syncSelectionUI();
@@ -1646,8 +1668,32 @@
     prog.style.display = 'none';
     box.appendChild(inp);
     box.appendChild(prog);
-    document.documentElement.appendChild(box);
-    ensureTrulyFixed('oka-search-box', 'oka-search-box');
+    // ★ v1.6.55：挂到 xHub 那一行（.btn-toolbar）里，不再 reparent 到 <html>。
+    //   用户截图明确要的是「嵌在那一行最右边」。做法：
+    //     · 搜索框 absolute 覆盖在行内右侧 —— 不占文档流，不会像 v1.6.37
+    //       那样把文件列表顶下去；
+    //     · .btn-toolbar 由本函数加 sticky top:0，整行钉在视口顶部，
+  //       搜索框作为它的子元素随行一起钉住 —— 满足「钉住不要动」。
+    //   取不到工具栏行时退回 documentElement（极端情况，功能不丢）。
+    var _host = null;
+    try {
+      _host = document.querySelector('.btn-toolbar') ||
+              document.querySelector('[class*="btn-toolbar"]');
+    } catch (e) {}
+    if (_host) {
+      _host.style.position = 'sticky';
+      _host.style.top = '0';
+      _host.style.zIndex = '99990';
+      // 给行一个不透明底色，否则滚动时列表内容会从行后面透出来
+      if (!_host.style.background) { _host.style.background = '#fff'; }
+      try { _host.appendChild(box); } catch (e2) {
+        document.documentElement.appendChild(box);
+        box.setAttribute('data-oka-fallback', '1');
+      }
+    } else {
+      document.documentElement.appendChild(box);
+      box.setAttribute('data-oka-fallback', '1');
+    }
     // 输入框的绑定要等 bindSearch 存在（下面的 HTML_SEARCH 注入时一起做）
     bindSearchInput();
   }
@@ -3523,7 +3569,9 @@
         txt += ' | vv=' + (window.visualViewport ? Math.round(window.visualViewport.offsetTop) : 'n/a');
       } catch (e) {}
       txt += ' | _reload=' + (typeof window._reload === 'function' ? 'exists' : 'MISSING');
-      // v1.6.54：搜索框自己的位置读数。之前所有角标字段都是「页面滚动量」，
+      // v1.6.55：搜索框不再 reparent、不再用漂移补偿，改由 .btn-toolbar 的
+    //   sticky 统一负责。box-top 读数保留，用作最终验收证据。
+    // v1.6.54：搜索框自己的位置读数。之前所有角标字段都是「页面滚动量」，
       //   没有一个是搜索框本身 —— 滚动/弹键盘时截图，box-top=10 表示钉住了，
       //   非 10 就是漂了，一眼定位，不用再猜。
       try {
