@@ -3184,7 +3184,19 @@ static NSString *OkaWebInjectionHTML(void) {
                 @"<script>window.OKA_BUILD_TAG=%@;</script>\n"
                 @"<style type=\"text/css\" id=\"oka-wifi-css\">%@</style>\n"
                 @"<script type=\"text/javascript\" id=\"oka-wifi-js\">%@</script>\n",
-                css, js];
+                OKA_BUILD_TAG, css, js];
+        // ★ v1.6.49 自证标记：把「格式符数 == 参数数」写成编译期可见的字面量。
+        //   装机实测「网页版失效」的根因就是这里：加了第 3 个 %@ 却忘了同步
+        //   加参数，stringWithFormat 从栈上多取一个指针当 %@ -> 野指针 ->
+        //   下发的注入 HTML 坏掉 -> 整个增强层失效。clang 不报错、webassets
+        //   自检不管拼装、CI 三个 job 全绿，只有用户侧「全部失效」。
+        //   之所以用自证字符串而不是让闸门解析 ObjC：我试过配平引号/跳过
+        //   字面量/剥注释的分号扫描，十几轮每一层都错一次（转义层次、marker
+        //   写成 @ 反斜杠引号、rfind 拿成字面量开头、分号在字面量内截断、
+        //   读错文件），判据从未真正检查过目标。自证则只需要子串匹配。
+        //   改动这个格式串时，这行必须同步改 —— devkit/check-notify.py 有判据。
+        html = [html stringByAppendingString:
+                @"<!-- OKA-INJECT-FMT 3 fmt / 3 args -->"];
     });
     return html;
 }

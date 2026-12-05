@@ -1,29 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """通知浮层 OkaToast 的闸门 + 反证。
-
 为什么必须单独一个闸门
 ====================
 用户 v1.6.25 装机后反馈：「出一个错误就在顶部多一行，通知多了顶部堆成
 一大串、把文件列表往下顶，还没有一键清除的入口」。
-
 v1.6.28 的修法是把通知从文档流（原页面 #alerts）改成 fixed 浮层，
 顺带解决四件事：限量、同类去重合并、自动消失（悬停暂停）、一键清除。
 这四条每一条都曾在原实现里缺失，且都是「用户看得见但代码里不容易发现
 被改坏」的性质 —— 所以逐条做判据，并对每条配破坏样本。
-
 用法：python3 devkit/check-notify.py Tweak.xm
 """
 import importlib.util
 import os
 import re
 import sys
-
 P = "web/oka-wifi.js"
 BS = chr(92)   # 单个反斜杠：写正则用，避免 heredoc/shell 转义踩坑
 Q = '"'
-
-
 def strip_comments(s):
     """剥 /* */ 与 //，字符串字面量占位。与 build.sh 的同名逻辑一致，
     否则注释里的关键串会让判据假通过（v1.1.8 踩过）。"""
@@ -59,8 +53,6 @@ def strip_comments(s):
         out.append(c)
         i += 1
     return "".join(out)
-
-
 def _fn(src, header):
     """取 header 起始的函数体（到与之配对的 } 为止）。找不到返回 None。"""
     i = src.find(header)
@@ -81,15 +73,12 @@ def _fn(src, header):
                 return src[i:k + 1]
         k += 1
     return None
-
-
 def main():
     raw = open(P, encoding="utf-8").read()
     css = open("web/oka-wifi.css", encoding="utf-8").read()
     css_stripped = strip_comments(css)
     code = strip_comments(raw)
     fails = []
-
     # N1 浮层必须 fixed：否则又变回文档流，会把页面内容顶下去
     m = re.search(r"#oka-toasts\s*\{([^}]*)\}", css)
     if not m:
@@ -102,7 +91,6 @@ def main():
         if "pointer-events: none" not in body.replace("  ", " "):
             fails.append("N1 css: #oka-toasts 缺 pointer-events:none —— "
                          "整块浮层区域会挡住页面上的点击")
-
     # N2 限量：超了必须挤掉最早的（否则又无限堆）
     # 必须在 add() 和 adopt() 两个函数体内**都**有：v1.6.29 起两条入口
     # 都产出 toast，只堵一条那条就会绕过限量重新堆起来。
@@ -110,7 +98,6 @@ def main():
         _b = _fn(code, _h)
         if _b is None or "while (items.length >= MAX)" not in _b:
             fails.append("N2 js: %s 里缺限量淘汰（items.length >= MAX 时不淘汰最早的）—— 通知多了又堆成一串" % _h[:-2])
-
     # N3 同类去重：同 key 必须只更新+计数，不新增条目
     # 按函数体查：add/adopt 都要有同 key 去重（共用了写法，但都要有）
     for _h in ("function add(", "function adopt("):
@@ -120,13 +107,11 @@ def main():
     if "count += 1" not in code:
         fails.append("N3 js: 去重时没有累计计数 —— 用户看不出同一件事发生了 N 次")
         fails.append("N3 js: 去重时没有累计计数 —— 用户看不出同一件事发生了 N 次")
-
     # N4 自动消失 + 悬停暂停
     if "TTL" not in code or "setTimeout(function () { remove(it); }" not in code:
         fails.append("N4 js: 缺自动消失计时 —— 通知要用户手动逐条关")
     if "'mouseenter'" not in code and "mouseenter" not in code:
         fails.append("N4 js: 缺 mouseenter 暂停 —— 通知会一闪就没，用户来不及看")
-
     # N5 一键清除：JS 绑定与 CSS 规则两边都要在，且判据必须带边界。
     #    （只查一边 = 按钮存在但没样式，或样式在但点击没绑）
     # !! 边界不能省：把类名改成 .oka-toasts-clear-x 时，
@@ -141,7 +126,6 @@ def main():
     # 负向：不得出现改名变体（防换个类名绕过去）
     if "oka-toasts-clear-" in code or "oka-toasts-clear-" in css:
         fails.append("N5: 出现 oka-toasts-clear- 变体类名 —— 一键清除被改名绕过了")
-
     # N6 showResult 必须改走浮层，且签名不动（调用点零改动）
     m6 = re.search(r"function showResult\([^)]*\)\s*\{(.{0,200}?)\}", code, re.S)
     if not m6:
@@ -155,7 +139,6 @@ def main():
                 fails.append("N6 js: 仍有代码在写 #alerts（剥注释后）：%s"
                              % line.strip()[:60])
                 break
-
     # N7 不许把通知塞回文档流
     #    ★ v1.6.29 修：原先是白名单式「prepend( 只允许出现在 oka-toasts-list
     #    那一处」，结果把 adopt() 里往已接管节点内部插计数标签的合法用法
@@ -171,7 +154,6 @@ def main():
                 ".container').first().append"):
         if bad in code:
             fails.append("N7 js: 有 prepend 到文档流容器（%s）—— 又把通知塞回顶部顶列表" % bad[:24])
-
     # N9 死规则不得复活
     #    v1.6.28 装机验证产物时发现的：CSS 里还留着 .oka-result-alert 规则，
     #    而 JS 早已不创建这个 class —— 死样式留着会在以后改动时误导人
@@ -182,7 +164,6 @@ def main():
     if "oka-result-alert" in css_stripped:
         fails.append("N9 css: 出现死规则 .oka-result-alert —— 结果条已改走浮层，"
                      "这个 class 没有任何 JS 再创建")
-
     # N10 v1.6.29 接管原页面通知
     #    用户装机反馈：「通知还是会出现很多行，文件列表被通知往下顶」。
     #    截图里那些是原页面 GCDWebUploader 自己生成的
@@ -218,7 +199,6 @@ def main():
     elif not re.search(r"data-dismiss[\s\S]{0,80}?\.remove\(\)", ab):
         fails.append("N10 js: adopt() 里没有撤掉原 close 按钮 - 两套关闭机制并存，"
                      "items 计数和界面对不上，限量失准")
-
     # ---- N11 v1.6.31 批量操作 ----
     # 用户要求：多选文件/文件夹后出现「批量移动 / 批量删除 / 批量打包下载」按钮。
     # 查**按钮定义**那一行（id= 前缀 + 引号边界）：只查全局字样时，
@@ -243,7 +223,6 @@ def main():
         if "failures.push" not in _bd:
             fails.append("N11 js: 批量删除没有失败汇总 —— 用户只知道'有失败'，"
                          "不知道是哪几条、为什么")
-
     # ---- N12 v1.6.31 通知历史 ----
     # 用户要求：浮层消失后仍能回看曾经的通知。
     if "pushHist" not in code:
@@ -309,7 +288,6 @@ def main():
     if "OkaToast.hist().length" in code:
         fails.append("N14 js: 又冒出未读轮询（hist().length）—— 小红点已撤，"
                      "这个轮询没有存在意义")
-
     # ---- N13 v1.6.32 上传卡片完成即隐藏 ----
     # 用户装机反馈：「上传任务的卡片，我想让他在任务完成后就不见，如果有失败，
     #   可以在历史通知那里进行重试，而不是在这里显示。」
@@ -335,7 +313,6 @@ def main():
     if _rf is not None and "tasksVisible(true)" not in _rf:
         fails.append("N13 js: 重试前没唤出卡片 - 用户在历史里点了重试，"
                      "界面毫无变化，会以为点了没生效")
-
     # ---- N15 v1.6.35 进度通知不写历史 ----
     # 用户装机反馈：「下载一个文件，为啥跳这么多通知」。
     # 根因两层：① 每个进度回调都 showResult->pushHist，且 html 各不同
@@ -357,7 +334,6 @@ def main():
                      "它们会入史")
     if "rootRel);" in code.replace("rootRel, true);", ""):
         fails.append("N15 js: 列目录进度没带 noHist")
-
     # ---- N16 v1.6.45 进度通知一律不入史 ----
     # 装机实测：下载文件夹 8 条「正在打包目录」、批量打包 3 条「正在收集」、
     #   批量删除 N 条「正在删除」全进了通知历史。
@@ -383,11 +359,62 @@ def main():
             fails.append("N16 js: 进度通知参数不足（key/noHist 缺）—— %s" % _a[:70])
         elif "true" not in _a.rsplit(",", 1)[-1]:
             fails.append("N16 js: 进度通知缺 noHist —— %s" % _a[:70])
-
+    # ---- N17 v1.6.49 注入 HTML 拼装：自证标记必须与实况一致 ----
+    # 装机实测「网页版失效」：给 OkaWebInjectionHTML 加版本桥接时，格式串
+    #   多一个占位符却忘了同步加参数，stringWithFormat 会从栈上多取一个
+    #   指针去填它 -> 野指针 -> 下发的注入 HTML 坏掉 -> 整个增强层失效。
+    #   clang 不报错、webassets 自检不管拼装、CI 全绿，只有用户侧「全部
+    #   失效」—— 最难自查的一类。
+    # 判据只用子串切片与 count，不用正则（那些含反斜杠的正则在生成脚本里
+    #   全被吃掉，我为此白跑了十几轮）。
+    _xm17 = ""
+    try:
+        _xm17 = open("Tweak.xm", encoding="utf-8", newline="").read()
+    except Exception:
+        _xm17 = ""
+    if not _xm17:
+        fails.append("N17 objc: 读不到 Tweak.xm —— 无法校验注入拼装")
+    else:
+        if "OKA-INJECT-FMT" not in _xm17:
+            fails.append("N17 objc: OkaWebInjectionHTML 缺自证标记 "
+                         + "OKA-INJECT-FMT N fmt / M args"
+                         + " —— 没它拦不住「占位符加了、参数忘了」这类全站失效")
+        else:
+            # 标记形如 OKA-INJECT-FMT 3 fmt / 3 args，用空格切片取数
+            _m = _xm17.split("OKA-INJECT-FMT")[1]
+            _m = _m.split("args")[0]
+            _toks = _m.replace("/", " ").split()
+            _fmt_claimed = int(_toks[0])
+            _arg_claimed = int(_toks[-1])
+            _i17 = _xm17.find("static NSString *OkaWebInjectionHTML")
+            _end17 = _xm17.find("}", _i17)
+            _seg17 = _xm17[_i17:_end17 if _end17 > _i17 else _i17 + 2400]
+            # 只数格式串那一段：stringWithFormat: 起，到参数表的 ]; 止。
+            #   （整段函数里还有版本桥接与自证标记里的占位符，直接 count 全函数
+            #     会多算 —— v1.6.49 就是这么算出 5 个的。）
+            _f17 = _seg17.find("stringWithFormat:")
+            _pa17 = _seg17.find("];", _f17)
+            _fmt_part = _seg17[_f17:_pa17] if (_f17 >= 0 and _pa17 > _f17) else ""
+            _n_fmt = _fmt_part.count("%@")
+            _lq17 = _seg17.rfind(chr(34), _f17, _pa17)
+            _argsrc = _seg17[_lq17 + 1:_pa17] if _pa17 > 0 else ""
+            _n_arg = _argsrc.count(",")
+            if _fmt_claimed != _n_fmt:
+                fails.append("N17 objc: 自证标记写 " + str(_fmt_claimed)
+                             + " fmt、实况 " + str(_n_fmt) + " 个占位符"
+                             + " —— 格式串改了但标记没同步")
+            if _arg_claimed != _n_arg:
+                fails.append("N17 objc: 自证标记写 " + str(_arg_claimed)
+                             + " args、实况 " + str(_n_arg)
+                             + " 个 —— 装机实测网页版失效那次就是 3 个占位符对 2 个参数")
+            if _n_fmt != _n_arg:
+                fails.append("N17 objc: OkaWebInjectionHTML 占位符 " + str(_n_fmt)
+                             + " 个、参数 " + str(_n_arg)
+                             + " 个 —— 不符时 stringWithFormat 会从栈上多取一个指针去填，"
+                             + "得到野指针，下发的注入 HTML 全坏，用户侧表现为网页版失效")
     # N8 空容器不能占版面
     if "toggle(items.length > 0)" not in code:
         fails.append("N8 js: 空容器没有按条数隐藏 —— 顶部会留一条常驻标题栏")
-
     if fails:
         for f in fails:
             sys.stderr.write("  ✗ [%s] %s\n" % (f.split(":", 1)[0], f))
@@ -397,8 +424,6 @@ def main():
                      "自动消失+悬停暂停 / 一键清除 / showResult 已切换 / "
                      "无文档流 prepend / 空容器隐藏\n")
     return 0
-
-
 if __name__ == "__main__":
     os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     sys.exit(main())
