@@ -1604,27 +1604,18 @@
     }
     // 保险②：行不在就不是我们以为的状态，别硬来
     if (!target) { return false; }
-    // ★ v1.6.46：贴着底部时先回补一屏，再移除。
-    //   用户自己找到了根因：页面滚到底后，"下方文件上移"需要空间，没有
-    //   空间浏览器只能让上方文件往下补位 —— 所以看起来方向"反了"。
-    //   这不是渲染 bug，是滚动容器到底的物理约束；但我们可以主动消除约束：
-    //   删完这行后如果页面本就贴底，就把 scrollTop 抬高一行高度。
-    // v1.6.48：滚动量必须用 readScrollTop()。iOS 上 pageYOffset 恒 0，
-    //   旧写法会把"离底部还远"算成"贴底"，或反过来永远算"不贴底"。
-    var _atBottom = (function () {
-      var de = document.documentElement;
-      var bottom = de.scrollHeight - (readScrollTop() + de.clientHeight);
-      return bottom < 40;
-    })();
-    var _rowH = 0;
-    try { _rowH = target.getBoundingClientRect().height; } catch (e) {}
+    // ★ v1.6.54：移除「贴底回补」，只做局部移除。
+    //   v1.6.46 我加了贴底回补（删完这行若页面贴底，就把 scrollTop 抬高
+    //   一行高），想解决用户说的「往下补位」。装机三轮反馈：
+    //     v1.6.46/48 没效果 —— iOS 上 readScrollTop() 恒为 0（真机角标
+    //       实测 py=0 de=0 body=0），贴底判定永远错；
+    //     v1.6.53 有效但「变成补两个位置」—— readScrollTop()=0 时
+    //       _y = 0-rowH <0 -> Math.max(0,...)=0，scrollTo(0,0) 直接
+    //       **跳回页面顶部**，叠加局部移除那一行，视觉上就是补两个位置。
+    //   结论：这个补偿依赖读滚动量，而滚动量在这个 WebView 里读不到。
+    //   依赖拿不到的数据做补偿，比不补更糟。只做局部移除 —— 浏览器自己
+    //   会处理下方行上移，用户要的「下方上移」本来就由它实现。
     if (target.parentNode) { target.parentNode.removeChild(target); }
-    if (_atBottom && _rowH > 0) {
-      var _y = Math.max(0, readScrollTop() - _rowH);
-      try { window.scrollTo(0, _y); } catch (e) {}
-      try { document.body.scrollTop = _y; } catch (e2) {}
-      try { document.documentElement.scrollTop = _y; } catch (e3) {}
-    }
     // 保险③：同步选中态，否则"已选 N 项"里还留着一个不存在的文件
     if (selected[p]) { delete selected[p]; }
     syncSelectionUI();
@@ -3532,6 +3523,14 @@
         txt += ' | vv=' + (window.visualViewport ? Math.round(window.visualViewport.offsetTop) : 'n/a');
       } catch (e) {}
       txt += ' | _reload=' + (typeof window._reload === 'function' ? 'exists' : 'MISSING');
+      // v1.6.54：搜索框自己的位置读数。之前所有角标字段都是「页面滚动量」，
+      //   没有一个是搜索框本身 —— 滚动/弹键盘时截图，box-top=10 表示钉住了，
+      //   非 10 就是漂了，一眼定位，不用再猜。
+      try {
+        var _bx = document.getElementById('oka-search-box');
+        txt += ' | box-top=' + (_bx ? Math.round(_bx.getBoundingClientRect().top) : 'none');
+        txt += ' | boxY=' + (_bx && _bx.style.top ? Math.round(parseFloat(_bx.style.top)) : -1);
+      } catch (e) {}
       var d2 = document.createElement('div');
       d2.id = 'oka-diag';
       d2.textContent = txt;

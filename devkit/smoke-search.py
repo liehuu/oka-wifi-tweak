@@ -239,8 +239,16 @@ chain([
     T("readScrollTop 读 documentElement.scrollTop",
       _rseg.indexOf("documentElement.scrollTop") >= 0);
     T("readScrollTop 读 pageYOffset", _rseg.indexOf("window.pageYOffset") >= 0);
-    T("删除贴底判断用 readScrollTop",
-      js.indexOf("readScrollTop() + de.clientHeight") >= 0);
+    // v1.6.54：贴底回补已移除。理由：iOS 上 readScrollTop() 恒为 0
+    //   （真机实测 py=0 de=0 body=0），_y = 0 - rowH < 0，
+    //   Math.max(0, ...) = 0，scrollTo(0,0) 直接跳回页面顶部，
+    //   叠加局部移除那一行，视觉上"补两个位置"。
+    //   依赖读不到的数据做补偿，比不补更糟。
+    T("删除不再做贴底回补",
+      js.indexOf("window.scrollTo(0, _y)") < 0 &&
+      js.indexOf("readScrollTop() - _rowH") < 0);
+    T("删除仍做局部移除",
+      js.indexOf("removeChild(target)") >= 0);
     // ---- v1.6.51 漂移自补偿 ----
     // 真机角标实测四个滚动源全是 0（scroller=none），读不到就补偿不了，
     //   absolute 元素钉在文档顶部，视觉上跟着页面下滚 —— 用户连续四轮反馈。
