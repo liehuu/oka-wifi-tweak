@@ -197,9 +197,11 @@ chain([
     //   DOM：<div class="page-header"><h1>%header%</h1></div>
     T("搜索框挂到 xHub 标题行 .page-header",
       js.indexOf("document.querySelector('.page-header')") >= 0);
-    T("工具栏行设 sticky top:0",
-      js.indexOf("_host.style.position = 'sticky'") >= 0 &&
-      js.indexOf("_host.style.top = '0'") >= 0);
+    // v1.6.57：用户明确「不需要 xHub 与搜索框那一行冻结在顶部」——
+    //   sticky 改成 relative，行随页面正常滚动，搜索框仍 absolute
+    //   定位在该行内部右侧。
+    T("该行不冻结，用 relative",
+      js.indexOf("_host.style.position = 'relative'") >= 0);
     // v1.6.56：搜索框 absolute 覆盖在行内右侧，不占文档流（不增高行高）
     var _bx0 = css.indexOf(".oka-search-box {");
     var _bxbody = _bx0 >= 0 ? css.slice(_bx0, css.indexOf("}", _bx0)) : "";
@@ -292,9 +294,11 @@ chain([
     // v1.6.56：局部移除成功就**不再**调原版 _reload，但判据仍要求那段
     //   代码存在（失败分支要走）。判「存在且在 if (!maybeRemovePendingRow()
     //   之后」—— 无条件调用正是「删完又被整表重绘补回来」的根因。
-    T("局部移除失败才走原函数",
+    // v1.6.57：删除补位按用户要求恢复原版代码（十四轮没达到效果），
+    //   包装体现在无条件调原函数、不再局部移除。
+    T("恢复原版：无条件调原函数",
       _wseg.indexOf("orig.apply(this, arguments)") >= 0 &&
-      _wseg.indexOf("if (!maybeRemovePendingRow())") >= 0);
+      _wseg.indexOf("if (!maybeRemovePendingRow())") < 0);
     T("包装是惰性幂等的", js.indexOf("_okaReloadWrapped") >= 0);
     // ③ 面包屑要高亮
     T("面包屑 hover 高亮有 CSS", css.indexOf("[class*=bread]") < 0 ||

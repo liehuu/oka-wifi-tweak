@@ -269,23 +269,17 @@
     }
     var orig = window._reload;
     window._reload = function () {
-      // ★ v1.6.53：这里必须调 maybeRemovePendingRow()。
-      //   上一版这块被清空了（只剩注释），包装挂上也不会局部移除 ——
-      //   用户反馈「删除后还是上方往下补位」正是这个。
-      // ★ v1.6.56：局部移除成功就**不再调原版 _reload**。
-      //   v1.6.53 起我把 maybeRemovePendingRow() 加回来了，但下面那行
-      //   orig.apply() 照样执行 —— 原版整表重绘会把刚删掉的那一行从服务端
-      //   数据重新渲染回来，视觉上就是上方往下补位。
-      //   用户四轮反馈还是往下补位，真正的根因在这里：不是没删，是删完
-      //   又被原版重绘补回来了。
-      //   局部移除成功时，选中态/任务面板/面包屑由 maybeRemovePendingRow 与
-      //   fixBreadcrumbCursor 同步，不依赖整表重绘。
-      if (!maybeRemovePendingRow()) {
-        fixBreadcrumbCursor();
-        return orig.apply(this, arguments);
-      }
+      // v1.6.57：恢复原版删除行为，用户明确要求「这块别弄了，你弄不成」。
+      //   从 v1.6.42 到 v1.6.56，十四轮在做「删除后局部移除 + 贴底滚动补偿」，
+      //   没有一轮达到用户要的「下方上移」：
+      //     · 局部移除 —— 原版 _reload 整表重绘，删掉的又被渲染回来；
+      //     · 滚动补偿 —— iOS 读不到滚动量（真机实测 py=0 de=0 body=0），
+      //       scrollTo(0, 0-rowH) 被 Math.max 夹成 0，反而把页面弹回顶部。
+      //   两条路都被真机环境堵死，不再投入。现在无条件调原版，行为与原版一致。
+      //   maybeRemovePendingRow / removeRowByPath / scrollBy 补偿全部停用
+      //   （函数保留不删，避免牵动其他引用点，但不再被调用）。
       fixBreadcrumbCursor();
-      return;
+      return orig.apply(this, arguments);
     };
     _okaReloadWrapped = true;
   }
@@ -1455,7 +1449,7 @@
     '    <button type="button" class="btn btn-warning btn-sm" id="oka-batch-zip">批量打包</button>',
     '    <button type="button" class="btn btn-danger btn-sm" id="oka-batch-delete">批量删除</button>',
     '  </span>',
-    '  <span class="oka-hint">已选 <span id="oka-sel-count" class="badge">0</span> 项 &middot; 点文件名左侧区域即可选中 &middot; 点名称进入文件夹 / 预览文件 &middot; 每行下载按钮可下载文件或整个文件夹</span>',
+    '  <span class="oka-hint">已选 <span id="oka-sel-count" class="badge">0</span> 项</span>',
     '</span>'
   ].join('\n');
 
@@ -1706,8 +1700,13 @@
       // v1.6.56：sticky 本身就是 positioned，子 absolute 会相对它定位，
       //   不需要额外 relative。但 h1 撑开的行高可能比搜索框高，用
       //   行内垂直居中（CSS 的 top:50% + translateY(-50%)）就够。
-      _host.style.position = 'sticky';
-      _host.style.top = '0';
+      // ★ v1.6.57：不再冻结。用户明确「不需要最顶上的有xhub文字与搜索框的
+      //   那一行冻结在顶部」。
+      //   v1.6.55/56 为了把搜索框钉在 xHub 行右侧，给 .page-header 加了
+      //   sticky top:0 —— 整行连带被冻住，用户不要这个。
+      //   现在只把该行设为 relative，让搜索框能 absolute 定位在它内部右侧，
+      //   行本身随页面正常滚动。
+      _host.style.position = 'relative';
       _host.style.zIndex = '99990';
       // 给行一个不透明底色，否则滚动时列表内容会从行后面透出来
       if (!_host.style.background) { _host.style.background = '#fff'; }
@@ -2136,6 +2135,19 @@
           '<div class="oka-toasts-list"></div>' +
         '</div>');
       $('#oka-toasts').on('click', '.oka-toasts-clear', function () { clear(); });
+      // ★ v1.6.57：浮层里的「重试失败项」要点得动。
+      //   装机反馈：浮层通知里点重试无效，历史面板里点才有效。
+      //   根因：重试的点击委托只注册在 #oka-hist-wrap 上（installHistPanel），
+      //   而我在上传失败的浮层通知里复用了同一个 class（oka-hist-retry），
+      //   但 #oka-toasts 上只绑了 .oka-toasts-clear —— 浮层里那个按钮根本
+      //   没人接它的 click。
+      //   修法：同一条委托也注册到 #oka-toasts。用事件委托（不是逐个绑），
+      //   浮层每 render 一批新 DOM 也不需要重绑。
+      $('#oka-toasts').on('click', '.oka-hist-retry', function () {
+        if (typeof window.okaRetryFailedUpload === 'function') {
+          window.okaRetryFailedUpload();
+        }
+      });
     }
 
     function stopTimer(it) {

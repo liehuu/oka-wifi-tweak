@@ -277,7 +277,7 @@
 //     要「现在到底开没开」，带 latch 会让用户以为开着、点下去却启动失败。
 //     新增 authState / latchLeft 两个字段，下次再反馈不一致能直接定性。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.56"
+#define OKA_BUILD_TAG @"v1.6.57"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -2540,6 +2540,19 @@ static NSInteger OkaXferDisplayState(void) {
     }
     NSInteger n = OkaXferActiveConnections();
     if (n > 0) gXferConnSeenAt = [NSDate timeIntervalSinceReferenceDate];
+    // ★ v1.6.57：探活刚判「已停止」时，快路径不许翻回「待连接」。
+    //   服务假死时 gServerRunning 仍是 YES、连接数是 0，旧代码必然画
+    //   待连接，把探活刚判出的「已停止」盖掉 —— 用户看到来回切。
+    //   宽限内一律显示已停止；只有探活成功（OkaXferOnProbeOK）或用户点
+    //   胶囊走 OkaXferToggle 才会解除。
+    if (gXferStoppedAt > 0.0) {
+        NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
+        if (now - gXferStoppedAt < kOkaXferStopGrace) {
+            gXferEverOn = YES;
+            return OkaXferStateStopped;
+        }
+        gXferStoppedAt = 0.0;   // 宽限期过了，回到正常口径
+    }
     return OkaXferConnState(n, YES);
 }
 
@@ -2576,6 +2589,21 @@ static __weak UIViewController *gXferPage = nil;
 // 探活节流：上一次后台探活的时刻，避免每秒都 connect 一次。
 static NSTimeInterval gXferProbedAt = 0.0;
 static BOOL gXferProbeInFlight = NO;
+// ★ v1.6.57：探活判「已停止」的时刻（单调保护）。
+//   装机反馈：胶囊在「待连接 / 已停止」之间来回切换，电脑端网页打不开，
+//   点胶囊也没反应；打开 App 自己的 WiFi 传输页后却恢复了。
+//   根因是两个状态源在打架：
+//     · 快路径（每秒）不探活，只看 gServerRunning + 连接数 —— 服务假死时
+//       gServerRunning 仍是 YES、连接数是 0，于是画「待连接」；
+//     · 探活路径（每 2s）回环 connect 失败、连续计满 2 次，画「已停止」。
+//   后者刚画上「已停止」，下一个 1 秒的快路径又把它盖回「待连接」——
+//   **两个源没有优先级，后写的赢**，于是永远来回翻。
+//   修法：一旦探活判了「已停止」，宽限期内（kOkaXferStopGrace 秒）快路径
+//   不许再翻回「待连接」，只有探活成功或用户点胶囊才解除。
+//   这跟 H1 的已连接 latch 是同一种思路，但 latch 的方向相反：H1 防的是
+//   「真的连接被单帧空档抹掉」，这里防的是「真死被瞬时快照盖活」。
+static const NSTimeInterval kOkaXferStopGrace = 8.0;
+static NSTimeInterval gXferStoppedAt = 0.0;   // 探活判「已停止」的时刻
 
 // 把状态刷到胶囊上。
 // probe 走后台队列：OkaPortAlive 最坏 0.5s，放主线程会让导航栏卡一下。
@@ -2614,12 +2642,18 @@ static void OkaXferRefreshAsync(void) {
                 if (++gXferProbeFails < kOkaXferProbeFailsMax) return;
                 gXferProbeFails = 0;
                 gXferEverOn = YES;
+                // ★ v1.6.57：记下「已停止」的时刻，快路径据此不再翻回待连接。
+                gXferStoppedAt = [NSDate timeIntervalSinceReferenceDate];
                 c2.xferState = OkaXferStateStopped;
             } else {
                 // 探活成功：失败计数清零。连接数仍走 latch 口径（H1），
                 // 但**不刷新** latch 时间戳 —— 刷新只发生在快路径
                 // （H2：回环 connect 可能自计数）。
                 gXferProbeFails = 0;
+                // ★ v1.6.57：探活成功 = 服务真的活着，解除停止保护。
+                //   用户「打开 App 自己的传输页后网页恢复访问」正是服务被重新
+                //   拉活，此时探活会重新通过，保护随之解除，胶囊回到待连接。
+                gXferStoppedAt = 0.0;
                 c2.xferState = OkaXferConnState(OkaXferActiveConnections(), YES);
             }
         });
@@ -2789,6 +2823,18 @@ static void OkaXferToggle(void) {
     NSInteger cur = OkaXferStateNow(YES);
 
     if (cur == OkaXferStateOff || cur == OkaXferStateStopped) {
+        // ★ v1.6.57：探活判「已停止」时先 stop 再 start。
+        //   装机反馈：胶囊在待连接/已停止间切换时点它毫无反应。
+        //   根因：服务是**假死**（gServerRunning 仍 YES、实例仍在），
+        //   OkaXferInstanceStart() 对已在跑的实例调 startWithOptions: 通常
+        //   直接返回 YES 却不重建监听 —— 点了等于没点。
+        //   App 自己的传输页为什么能恢复：那一页走的是完整 stop → start。
+        //   这里就跟它一致：先停再起。对「未开启」（实例 nil）分支无影响。
+        if (cur == OkaXferStateStopped && gXferStoppedAt > 0.0) {
+            OkaXferInstanceStop();
+            gXferStoppedAt = 0.0;   // 主动重启，解除停止保护
+            gXferProbeFails = 0;
+        }
         if (!OkaXferStart()) {
             OkaToast(@"没找到传输服务，请在 App 的 WiFi 传输页手动开启一次。");
             return;
