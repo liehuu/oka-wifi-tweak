@@ -58,6 +58,8 @@ var collectTree = function (root, relPrefix, acc) {
   return Promise.resolve(acc);
 };
 var searchIndex = null;
+var pendingRemovePath = null;
+var pendingRemoveTimer = null;
 var searchIndexing = null;
 var searchSeq = 0;
 var SEARCH_TTL = 5 * 60 * 1000;
@@ -183,6 +185,15 @@ chain([
     T("兜底有 scroll 实时同步兜底",
       js.indexOf("el.style.position = 'absolute'") >= 0 &&
       js.indexOf("window.addEventListener('scroll', sync, true)") >= 0);
+    // v1.6.42 装机反馈：删除后要下方文件上移补位，不要整表重绘抖动。
+    //   判据钉住四件事：有局部移除函数、reload 会拦截、有捕获打标、
+    //   打标有过期兜底（没兜底会把后续正常刷新误判成局部移除）。
+    T("有 removeRowByPath 局部移除", js.indexOf("function removeRowByPath(") >= 0);
+    T("reload 拦截 pendingRemovePath",
+      js.indexOf("if (pendingRemovePath) {") >= 0 &&
+      js.indexOf("if (removeRowByPath(p)) { return; }") >= 0);
+    T("删除点击有捕获打标", js.indexOf("function onDeleteCapture(") >= 0);
+    T("打标有 3 秒过期兜底", js.indexOf("pendingRemovePath = null;") >= 0);
     return Promise.resolve();
   }
 ]);

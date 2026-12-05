@@ -230,6 +230,14 @@
     //   加在这里而不是四处调用点各写一行 —— 以后新增写操作还会漏，漏了的
     //   表现是「搜到已删除的文件，点进去 404」，那种问题用户很难说清。
     invalidateSearchIndex();
+    // v1.6.42：删除后的刷新走局部移除（用户要"下方上移补位"，不要整表抖动）
+    if (pendingRemovePath) {
+      var p = pendingRemovePath;
+      pendingRemovePath = null;
+      if (pendingRemoveTimer) { clearTimeout(pendingRemoveTimer); pendingRemoveTimer = null; }
+      if (removeRowByPath(p)) { return; }
+      // 没找到行：退回整表重绘，状态一致性优先
+    }
     if (typeof window._reload === 'function') { window._reload(curPath()); }
   }
 
@@ -1452,6 +1460,45 @@
     }
     window.addEventListener('scroll', sync, true);
     sync();
+  }
+
+  // v1.6.42 删除局部移除：记下「刚点了哪个删除」，等原版随后的 _reload。
+  var pendingRemovePath = null;
+  var pendingRemoveTimer = null;
+
+  function markPendingRemove(p) {
+    pendingRemovePath = p || null;
+    if (pendingRemoveTimer) { clearTimeout(pendingRemoveTimer); }
+    // 保险①：3 秒自动过期。原版删除失败时不会调 _reload，标记不能赖着，
+    //   否则会把之后一次正常刷新误判成"局部移除"，那行就永远留在屏上。
+    pendingRemoveTimer = setTimeout(function () {
+      pendingRemovePath = null;
+      pendingRemoveTimer = null;
+    }, 3000);
+  }
+
+  // 只移除一行，其他行原地不动 —— 下方内容自然上移补位。
+  // 返回 true 表示已局部处理；false 表示情况不符，调用方应整表重绘。
+  function removeRowByPath(p) {
+    var ls = document.getElementById('listing');
+    if (!ls) { return false; }
+    var rows = ls.querySelectorAll('tr.row-file');
+    var target = null;
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      var dp = null;
+      // 原版把 path 存在 jQuery data 上；两种读法都试
+      try { dp = (window.jQuery && window.jQuery(r).data('path')) || null; } catch (e) {}
+      if (!dp && r.dataset && r.dataset.path) { dp = r.dataset.path; }
+      if (dp === p) { target = r; break; }
+    }
+    // 保险②：行不在就不是我们以为的状态，别硬来
+    if (!target) { return false; }
+    if (target.parentNode) { target.parentNode.removeChild(target); }
+    // 保险③：同步选中态，否则"已选 N 项"里还留着一个不存在的文件
+    if (selected[p]) { delete selected[p]; }
+    syncSelectionUI();
+    return true;
   }
 
   var searchIndex = null;      // {at: 时间戳, files: [], dirs: [], root: '/'}
@@ -2762,6 +2809,22 @@
     syncSelectionUI();
   }
 
+  // v1.6.42：捕获阶段先记下"点了哪个删除"，等原版成功后那次 _reload。
+  //   捕获阶段执行早于原版自己的 handler，所以一定赶在 POST 之前打上标。
+  function onDeleteCapture(e) {
+    var t = e.target;
+    if (!t || !t.closest) { return; }
+    var btn = t.closest('#listing tr.row-file .button-delete');
+    if (!btn) { return; }
+    var tr = btn.closest('tr.row-file');
+    if (!tr) { return; }
+    var dp = null;
+    try {
+      dp = (window.jQuery && window.jQuery(tr).data('path')) || null;
+    } catch (err) {}
+    if (dp) { markPendingRemove(dp); }
+  }
+
   function onSelectZoneCapture(e) {
     var t = e.target;
     if (!t || !t.closest) { return; }
@@ -3286,6 +3349,8 @@
       document.addEventListener('dragover', onDragOver, true);
       document.addEventListener('dragleave', onDragLeave, true);
       document.addEventListener('drop', onDrop, true);
+      // v1.6.42：删除打标必须在原版 handler 之前（捕获阶段）
+      document.addEventListener('click', onDeleteCapture, true);
       window.addEventListener('dragend', hideDragUI, true);
 
       $('#oka-tasks-toggle').on('click', function () {
