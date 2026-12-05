@@ -2512,6 +2512,23 @@ static NSInteger OkaXferStateNow(BOOL probePort) {
 //        kOkaXferProbeFailsMax 次才判已停止。
 //   一句话：任何单一一次采样都不许翻转胶囊状态。
 static const NSTimeInterval kOkaXferConnGrace = 25.0;   // 已连接 latch 宽限（秒）
+// ★ v1.6.57：探活判「已停止」后的单调保护。
+//   装机反馈：胶囊在「待连接 / 已停止」之间来回切换，电脑端网页打不开，
+//   点胶囊也没反应；打开 App 自己的 WiFi 传输页后却恢复了。
+//   根因是两个状态源在打架：
+//     · 快路径（每秒）不探活，只看 gServerRunning + 连接数 —— 服务假死时
+//       gServerRunning 仍是 YES、连接数是 0，于是画「待连接」；
+//     · 探活路径（每 2s）回环 connect 失败、连续计满 2 次，画「已停止」。
+//   后者刚画上「已停止」，下一个 1 秒的快路径又把它盖回「待连接」——
+//   **两个源没有优先级，后写的赢**，于是永远来回翻。
+//   修法：一旦探活判了「已停止」，宽限期内快路径不许再翻回「待连接」，
+//   只有探活成功或用户点胶囊才解除。与 H1 的已连接 latch 同思路，
+//   但方向相反：H1 防「真连接被单帧空档抹掉」，这里防「真死被瞬时快照盖活」。
+//   ★ 必须定义在 OkaXferDisplayState 之前：C 不允许隐式前向引用，
+//     v1.6.57 首版就栽在这（本地不编译所以没暴露，CI 报 4 个
+//     use of undeclared identifier）。
+static const NSTimeInterval kOkaXferStopGrace = 8.0;
+static NSTimeInterval gXferStoppedAt = 0.0;   // 探活判「已停止」的时刻
 static const NSInteger kOkaXferProbeFailsMax = 2;       // 连续探活失败几次才判已停止
 static NSTimeInterval gXferConnSeenAt = 0.0;   // 最近一次看到连接的时刻（latch）
 static NSInteger gXferProbeFails = 0;          // 连续探活失败计数
@@ -2589,21 +2606,6 @@ static __weak UIViewController *gXferPage = nil;
 // 探活节流：上一次后台探活的时刻，避免每秒都 connect 一次。
 static NSTimeInterval gXferProbedAt = 0.0;
 static BOOL gXferProbeInFlight = NO;
-// ★ v1.6.57：探活判「已停止」的时刻（单调保护）。
-//   装机反馈：胶囊在「待连接 / 已停止」之间来回切换，电脑端网页打不开，
-//   点胶囊也没反应；打开 App 自己的 WiFi 传输页后却恢复了。
-//   根因是两个状态源在打架：
-//     · 快路径（每秒）不探活，只看 gServerRunning + 连接数 —— 服务假死时
-//       gServerRunning 仍是 YES、连接数是 0，于是画「待连接」；
-//     · 探活路径（每 2s）回环 connect 失败、连续计满 2 次，画「已停止」。
-//   后者刚画上「已停止」，下一个 1 秒的快路径又把它盖回「待连接」——
-//   **两个源没有优先级，后写的赢**，于是永远来回翻。
-//   修法：一旦探活判了「已停止」，宽限期内（kOkaXferStopGrace 秒）快路径
-//   不许再翻回「待连接」，只有探活成功或用户点胶囊才解除。
-//   这跟 H1 的已连接 latch 是同一种思路，但 latch 的方向相反：H1 防的是
-//   「真的连接被单帧空档抹掉」，这里防的是「真死被瞬时快照盖活」。
-static const NSTimeInterval kOkaXferStopGrace = 8.0;
-static NSTimeInterval gXferStoppedAt = 0.0;   // 探活判「已停止」的时刻
 
 // 把状态刷到胶囊上。
 // probe 走后台队列：OkaPortAlive 最坏 0.5s，放主线程会让导航栏卡一下。

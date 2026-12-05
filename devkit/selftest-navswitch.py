@@ -325,7 +325,7 @@ INJECTIONS = [
      #   真实代码走。样本失配时这条用例报「样本过期」而不是真的变红 ——
      #   等于白测。CI 一次 run 14/23 就是它带崩的。
      "                gXferProbeFails = 0;\n                // ★ v1.6.57：探活成功 = 服务真的活着，解除停止保护。\n                //   用户「打开 App 自己的传输页后网页恢复访问」正是服务被重新\n                //   拉活，此时探活会重新通过，保护随之解除，胶囊回到待连接。\n                gXferStoppedAt = 0.0;\n                c2.xferState = OkaXferConnState(OkaXferActiveConnections(), YES);",
-     "                gXferProbeFails = 0;\n                gXferStoppedAt = 0.0;\n                if (OkaXferActiveConnections() > 0) gXferConnSeenAt = [NSDate timeIntervalSinceReferenceDate];\n                c2.xferState = OkaXferConnState(OkaXferActiveConnections(), YES);"),
+     "                gXferProbeFails = 0;\n                // ★ v1.6.57：探活成功 = 服务真的活着，解除停止保护。\n                //   用户「打开 App 自己的传输页后网页恢复访问」正是服务被重新\n                //   拉活，此时探活会重新通过，保护随之解除，胶囊回到待连接。\n                gXferStoppedAt = 0.0;\n                if (OkaXferActiveConnections() > 0) gXferConnSeenAt = [NSDate timeIntervalSinceReferenceDate];\n                c2.xferState = OkaXferConnState(OkaXferActiveConnections(), YES);"),
 
     # ⑯d 显示口径绕开 latch：OkaXferDisplayState 里退回 n>0 瞬时判定。
     #      latch 函数还在、探活 streak 还在，唯独真正画状态那条路不走它
