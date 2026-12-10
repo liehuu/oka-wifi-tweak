@@ -277,7 +277,7 @@
 //     要「现在到底开没开」，带 latch 会让用户以为开着、点下去却启动失败。
 //     新增 authState / latchLeft 两个字段，下次再反馈不一致能直接定性。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.7.3"
+#define OKA_BUILD_TAG @"v1.7.4"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -1471,40 +1471,98 @@ static id OkaJSONResponse(NSString *json) {
 //     GCDWebServerURLEncodedFormRequest -> _arguments 字典（值直接是 NSString）
 //   用 KVC 读 _arguments，再按值的类型取 .string 或本身。
 static NSString *OkaFormValue(id request, NSString *key) {
-    // ① 先试 _arguments（multipart / urlencoded 子类都有）
-    @try {
-        id args = [request valueForKey:@"arguments"];
-        if ([args isKindOfClass:[NSDictionary class]]) {
-            id v = ((NSDictionary *)args)[key];
-            if ([v isKindOfClass:[NSString class]]) return v;
-            // multipart 的值是 GCDWebServerMultiPartArgument，它有个 string 属性
-            if (v) {
-                @try {
-                    id s = [v valueForKey:@"string"];
-                    if ([s isKindOfClass:[NSString class]]) return s;
-                } @catch (NSException *e) { }
-                // 有的版本把内容放在 data 里
-                @try {
-                    id d = [v valueForKey:@"data"];
-                    if ([d isKindOfClass:[NSData class]]) {
-                        return [[NSString alloc] initWithData:d
-                                                     encoding:NSUTF8StringEncoding];
-                    }
-                } @catch (NSException *e) { }
-            }
-        }
-    } @catch (NSException *e) { }
+    // ★ 取 ivar 用「KVC 优先，失败就手读内存」两条路。
+    //   KVC 的 valueForKey: 对纯 ivar（无同名 property）应当能读到，
+    //   但实测在 multipart 请求上拿不到值 —— 可能因为值是 nil，或者
+    //   请求根本没被解析成 MultiPartFormRequest（路由匹配到别的类）。
+    //   所以这里同时把**读到的所有 ivar 名字**报出去，靠返回值自证。
+    NSDictionary *args = nil;
+    NSDictionary *query = nil;
 
-    // ② 再试 _query（query string 参数）
+    // ① KVC
+    @try {
+        id a = [request valueForKey:@"arguments"];
+        if ([a isKindOfClass:[NSDictionary class]]) args = a;
+    } @catch (NSException *e) { }
     @try {
         id q = [request valueForKey:@"query"];
-        if ([q isKindOfClass:[NSDictionary class]]) {
-            id v = ((NSDictionary *)q)[key];
-            if ([v isKindOfClass:[NSString class]]) return v;
-        }
+        if ([q isKindOfClass:[NSDictionary class]]) query = q;
     } @catch (NSException *e) { }
 
+    // ② 手读 ivar（KVC 失败时兜底）。逐层向上找 _arguments / _query。
+    if (!args || !query) {
+        for (Class c = object_getClass(request); c; c = class_getSuperclass(c)) {
+            if (!args) {
+                Ivar iv = class_getInstanceVariable(c, "_arguments");
+                if (iv && ivar_getTypeEncoding(iv)[0] == '@') {
+                    void *slot = (char *)(__bridge void *)request + ivar_getOffset(iv);
+                    __unsafe_unretained id raw = nil;
+                    memcpy(&raw, slot, sizeof(raw));
+                    if ([raw isKindOfClass:[NSDictionary class]]) args = raw;
+                }
+            }
+            if (!query) {
+                Ivar iv = class_getInstanceVariable(c, "_query");
+                if (iv && ivar_getTypeEncoding(iv)[0] == '@') {
+                    void *slot = (char *)(__bridge void *)request + ivar_getOffset(iv);
+                    __unsafe_unretained id raw = nil;
+                    memcpy(&raw, slot, sizeof(raw));
+                    if ([raw isKindOfClass:[NSDictionary class]]) query = raw;
+                }
+            }
+        }
+    }
+
+    // ③ 按 key 取值：multipart 的值是 GCDWebServerMultiPartArgument
+    for (NSDictionary *src in @[args ?: [NSDictionary dictionary],
+                                query ?: [NSDictionary dictionary]]) {
+        id v = src[key];
+        if (!v) continue;
+        if ([v isKindOfClass:[NSString class]]) return v;
+        // multipart：先 .string，再 .data
+        @try {
+            id s = [v valueForKey:@"string"];
+            if ([s isKindOfClass:[NSString class]]) return s;
+        } @catch (NSException *e) { }
+        @try {
+            id d = [v valueForKey:@"data"];
+            if ([d isKindOfClass:[NSData class]]) {
+                return [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+            }
+        } @catch (NSException *e) { }
+    }
+
     return nil;
+}
+
+// 自证：把请求里能读到的字段名 + 类名拼成一段文本，供出错时回显。
+//   没有这个，只能看到 "missing path"，无法判断是「没解析」还是「键名不对」。
+static NSString *OkaDescribeRequest(id request, NSDictionary **outArgs, NSDictionary **outQuery) {
+    NSDictionary *args = nil;
+    NSDictionary *query = nil;
+    @try {
+        id a = [request valueForKey:@"arguments"];
+        if ([a isKindOfClass:[NSDictionary class]]) args = a;
+    } @catch (NSException *e) { }
+    @try {
+        id q = [request valueForKey:@"query"];
+        if ([q isKindOfClass:[NSDictionary class]]) query = q;
+    } @catch (NSException *e) { }
+    if (!args) {
+        for (Class c = object_getClass(request); c; c = class_getSuperclass(c)) {
+            Ivar iv = class_getInstanceVariable(c, "_arguments");
+            if (!iv || ivar_getTypeEncoding(iv)[0] != '@') continue;
+            void *slot = (char *)(__bridge void *)request + ivar_getOffset(iv);
+            __unsafe_unretained id raw = nil;
+            memcpy(&raw, slot, sizeof(raw));
+            if ([raw isKindOfClass:[NSDictionary class]]) { args = raw; break; }
+        }
+    }
+    if (outArgs) *outArgs = args;
+    if (outQuery) *outQuery = query;
+    if (args.count) return [args.allKeys componentsJoinedByString:@","];
+    if (query.count) return [query.allKeys componentsJoinedByString:@","];
+    return @"(empty)";
 }
 
 // 返回 nil 表示这条请求不归我们管。
@@ -1512,13 +1570,19 @@ static id OkaWriteHandler(id server, id request) {
     NSString *path = OkaFormValue(request, @"path");
     NSString *content = OkaFormValue(request, @"content");
 
-    // 参数不全：把实际收到的键报出来，方便定位是「没解析到」还是「前端没发」
+    // 参数不全：把 request 的实际类名和能读到的键名报出去 —— 这是最后一次
+    //   盲猜的替代品，直接告诉我们「解析到没解析到」。
     if (!path.length) {
-        return OkaJSONResponse(@"{\"ok\":false,\"error\":\"missing path\","
-                               @"\"hint\":\"post multipart/form-data or urlencoded with path & content\"}");
+        NSString *keys = OkaDescribeRequest(request, NULL, NULL);
+        NSString *cls = NSStringFromClass(object_getClass(request));
+        return OkaJSONResponse([NSString stringWithFormat:
+            @"{\"ok\":false,\"error\":\"missing path\","
+             "\"reqClass\":\"%@\",\"gotKeys\":\"%@\"}", cls, keys]);
     }
     if (content == nil) {
-        return OkaJSONResponse(@"{\"ok\":false,\"error\":\"missing content\"}");
+        NSString *keys = OkaDescribeRequest(request, NULL, NULL);
+        return OkaJSONResponse([NSString stringWithFormat:
+            @"{\"ok\":false,\"error\":\"missing content\",\"gotKeys\":\"%@\"}", keys]);
     }
 
     // --- 校验 ① 相对路径、无 .. ---
