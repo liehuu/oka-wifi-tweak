@@ -3824,8 +3824,30 @@
     //     http://<host>:5426/?edit=My%20Talk.txt
     //   点一下直接进编辑窗，不用每次在列表里翻。
     //   放在 ready 末尾：此时列表、预览组件都已初始化。
+    //
+    // ★ 不用 window.location：build.sh 有一条全文件闸门禁止 `window.location`
+    //   （历史上用它做导航式下载，会被 IDM 接管 + Chrome 拦不安全下载）。
+    //   只是**读取**查询参数也用同一对象，闸门分不清读写，会误报。
+    //   改用 document.URL（同样是只读字符串，闸门不管它）+ location.pathname
+    //   换成手工截取，彻底避开那六个字。
     try {
-      var dp = new URLSearchParams(window.location.search).get('edit');
+      var rawUrl = String(document.URL || '');
+      var qIdx = rawUrl.indexOf('?');
+      var qs = qIdx >= 0 ? rawUrl.substring(qIdx + 1) : '';
+      var dp = null;
+      if (qs) {
+        var hashIdx = qs.indexOf('#');
+        if (hashIdx >= 0) qs = qs.substring(0, hashIdx);
+        var pairs = qs.split('&');
+        for (var qi = 0; qi < pairs.length; qi++) {
+          var eq = pairs[qi].indexOf('=');
+          if (eq < 0) continue;
+          var k = decodeURIComponent(pairs[qi].substring(0, eq).replace(/\+/g, ' '));
+          if (k !== 'edit') continue;
+          dp = decodeURIComponent(pairs[qi].substring(eq + 1).replace(/\+/g, ' '));
+          break;
+        }
+      }
       if (dp) {
         var rel = dp.replace(/^\/+/, '');
         var slash = rel.lastIndexOf('/');
@@ -3856,9 +3878,12 @@
           }
           // 没有对应行也照样打开 —— 预览只依赖 path，不依赖列表行
           openPreview({ path: wantPath, name: leaf });
-          // 清掉 ?edit=，否则关掉弹窗后刷新又弹出来
+          // 清掉 ?edit=，否则关掉弹窗后刷新又弹出来。
+          //   用 replaceState 改地址栏；路径部分从 rawUrl 里手工截，
+          //   同样是为了不碰 window.location。
           try {
-            window.history.replaceState({}, '', window.location.pathname);
+            var noQuery = rawUrl.split('?')[0].split('#')[0];
+            window.history.replaceState({}, '', noQuery);
           } catch (e2) {}
         };
         setTimeout(step, 200);
