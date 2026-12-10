@@ -1243,8 +1243,22 @@
         fd.append('content', text);
 
         fetch('write', { method: 'POST', body: fd })
-          .then(function (r) { return r.json(); })
-          .then(function (j) {
+          .then(function (r) {
+            // 不能直接 r.json()：服务端若不是我们的 /write handler（比如
+            //   插件还没更新到 v1.7.0），会返回原版的 404 HTML 或者干脆空体，
+            //   r.json() 抛 "Unexpected end of JSON input"，用户只看到这句
+            //   莫名其妙的英文，不知道真正原因是「服务端没有这个接口」。
+            return r.text().then(function (body) {
+              var status = r.status;
+              var parsed = null;
+              if (body) {
+                try { parsed = JSON.parse(body); } catch (e) { parsed = null; }
+              }
+              return { status: status, body: body, json: parsed };
+            });
+          })
+          .then(function (res) {
+            var j = res.json;
             if (j && j.ok) {
               ta.setAttribute('data-orig', text);
               stat.textContent = '已保存 · ' + (j.bytes || text.length) + ' 字节';
@@ -1253,10 +1267,28 @@
               if (typeof window._reload === 'function') {
                 setTimeout(function () { window._reload(curPath()); }, 250);
               }
-            } else {
-              stat.textContent = '保存失败：' + ((j && j.error) || '服务端未返回原因');
-              stat.className = 'oka-editor-stat oka-editor-err';
+              return;
             }
+
+            // 分类给出可操作的原因，别把英文异常抛给用户
+            var why;
+            if (j && j.error) {
+              why = j.error;
+            } else if (res.status === 404) {
+              why = '服务端没有 /write 接口 —— 插件需要更新到 v1.7.0 或更高';
+            } else if (res.status === 401 || res.status === 403) {
+              why = '没有写入权限（' + res.status + '）';
+            } else if (res.status === 0) {
+              why = '连接中断，请确认手机仍在传输状态';
+            } else if (res.status >= 500) {
+              why = '服务端错误 ' + res.status + '（可能空间不足或文件被占用）';
+            } else if (!res.body) {
+              why = '服务端返回空响应（HTTP ' + res.status + '），插件可能还没更新';
+            } else {
+              why = 'HTTP ' + res.status + ' · ' + res.body.slice(0, 80);
+            }
+            stat.textContent = '保存失败：' + why;
+            stat.className = 'oka-editor-stat oka-editor-err';
           })
           .catch(function (e) {
             stat.textContent = '保存失败：' + (e && e.message ? e.message : '网络错误');
