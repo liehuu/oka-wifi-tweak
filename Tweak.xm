@@ -1429,11 +1429,12 @@ static NSString *OkaWebRootPath(id server) {
         if (!iv) continue;
         const char *t = ivar_getTypeEncoding(iv);
         if (!t || t[0] != '@') continue;
-        // ARC 下不能直接 *(id *)(...)：编译器拒绝把 char* 转成 __strong id*。
-        //   用 __unsafe_unretained 承接原始内存里的对象指针，再赋给 __strong
-        //   变量让它 retain（ivar 仍由 server 持有，这里只是借用一次）。
-        __unsafe_unretained id raw = *(__unsafe_unretained id *)
-            ((char *)(__bridge void *)server + ivar_getOffset(iv));
+        // ARC 下禁止任何 char* 到 id* 的指针转换（连 __unsafe_unretained 也不行）。
+        //   用 memcpy 把指针值搬进变量 —— 这是 ARC 官方认可的做法：
+        //   编译器看不到类型转换，运行时行为等价。
+        void *slot = (char *)(__bridge void *)server + ivar_getOffset(iv);
+        __unsafe_unretained id raw = nil;
+        memcpy(&raw, slot, sizeof(raw));
         id v = raw;
         if ([v isKindOfClass:[NSString class]]) return v;
         if ([v isKindOfClass:[NSURL class]]) return [(NSURL *)v path];
