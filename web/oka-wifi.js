@@ -1182,11 +1182,90 @@
     clearPreviewURL();
     var note = '';
     if (kind === 'text') {
-      var pre = document.createElement('pre');
-      pre.className = 'oka-preview-text';
-      pre.textContent = decodeText(bytes);
-      body.appendChild(pre);
-      note = '文本预览（UTF-8）· 只读；编辑保存需要服务端新增接口';
+      // ★ v1.7.0：文本改为可编辑。原来只给 <pre> 只读，注释里写着
+      //   「编辑保存需要服务端新增接口」—— 现在服务端有 POST /write 了
+      //   （Tweak 里注入的 handler），这里补上编辑器与保存按钮。
+      var wrap = document.createElement('div');
+      wrap.className = 'oka-editor-wrap';
+
+      var ta = document.createElement('textarea');
+      ta.className = 'oka-editor-text';
+      ta.spellcheck = false;
+      ta.value = decodeText(bytes);
+      // 记住原始内容，用来判断「有没有改动」以及「取消」时还原
+      ta.setAttribute('data-orig', ta.value);
+      wrap.appendChild(ta);
+
+      var bar = document.createElement('div');
+      bar.className = 'oka-editor-bar';
+
+      var btnSave = document.createElement('button');
+      btnSave.type = 'button';
+      btnSave.className = 'btn btn-primary btn-sm oka-editor-save';
+      btnSave.textContent = '保存';
+      bar.appendChild(btnSave);
+
+      var btnRevert = document.createElement('button');
+      btnRevert.type = 'button';
+      btnRevert.className = 'btn btn-default btn-sm oka-editor-revert';
+      btnRevert.textContent = '还原';
+      bar.appendChild(btnRevert);
+
+      var stat = document.createElement('span');
+      stat.className = 'oka-editor-stat';
+      stat.textContent = '只读预览已改为可编辑';
+      bar.appendChild(stat);
+
+      wrap.appendChild(bar);
+      body.appendChild(wrap);
+
+      // 「还原」：把 textarea 恢复成打开时的内容
+      btnRevert.addEventListener('click', function () {
+        ta.value = ta.getAttribute('data-orig') || '';
+        stat.textContent = '已还原为打开时的内容';
+        stat.className = 'oka-editor-stat';
+      });
+
+      // 「保存」：POST /write，path 用相对路径（去掉开头的 /）
+      btnSave.addEventListener('click', function () {
+        var text = ta.value;
+        var rel = String(name);
+        // 预览窗里我们只有文件名，完整相对路径由调用方塞在 data 上
+        var fullPath = body.getAttribute('data-oka-path') || ('/' + rel);
+        var relPath = fullPath.replace(/^\/+/, '');
+
+        btnSave.disabled = true;
+        stat.textContent = '保存中…';
+        stat.className = 'oka-editor-stat';
+
+        var fd = new FormData();
+        fd.append('path', relPath);
+        fd.append('content', text);
+
+        fetch('write', { method: 'POST', body: fd })
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (j && j.ok) {
+              ta.setAttribute('data-orig', text);
+              stat.textContent = '已保存 · ' + (j.bytes || text.length) + ' 字节';
+              stat.className = 'oka-editor-stat oka-editor-ok';
+              // 列表里的大小变了，刷一下
+              if (typeof window._reload === 'function') {
+                setTimeout(function () { window._reload(curPath()); }, 250);
+              }
+            } else {
+              stat.textContent = '保存失败：' + ((j && j.error) || '服务端未返回原因');
+              stat.className = 'oka-editor-stat oka-editor-err';
+            }
+          })
+          .catch(function (e) {
+            stat.textContent = '保存失败：' + (e && e.message ? e.message : '网络错误');
+            stat.className = 'oka-editor-stat oka-editor-err';
+          })
+          .then(function () { btnSave.disabled = false; });
+      });
+
+      note = '可直接编辑，改完点「保存」写回原文件';
     } else {
       var el = null;
       if (kind === 'image') {
@@ -1322,6 +1401,10 @@
       // 不额外复制内存；弹窗关闭时置 null 释放。
       previewBytes = res.bytes;
       previewBytesPath = d.path;
+      // 完整路径塞到 body 上，供文本编辑器的「保存」拼 /write 的 path 用。
+      //   预览窗只拿到 name（文件名），完整相对路径在这层才有。
+      var _pb = document.getElementById('oka-preview-body');
+      if (_pb) { _pb.setAttribute('data-oka-path', d.path || ('/' + name)); }
       renderPreviewBody(name, previewKind(ext, res.type), res.bytes, res.type);
     }, function (err) {
       clearPreviewURL();

@@ -277,7 +277,7 @@
 //     要「现在到底开没开」，带 latch 会让用户以为开着、点下去却启动失败。
 //     新增 authState / latchLeft 两个字段，下次再反馈不一致能直接定性。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.6.59"
+#define OKA_BUILD_TAG @"v1.7.0"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -1406,6 +1406,142 @@ static void OkaSaveWebAuth(NSString *user, NSString *pass) {
     [pl writeToFile:kPrefsPath atomically:YES];
 }
 
+// ★ v1.7.0：给网页端加 POST /write —— 原地写文件，供「编辑 txt 并保存」用。
+//
+//   为什么需要它：App 自带的 GCDWebUploader 只有 list/upload/move/delete/create
+//   五个端点，且 **upload 同名不会覆盖，会重命名成 "xxx (1).txt"**（实测）。
+//   所以网页端没法用 upload 实现保存，必须在服务端补一个真写文件的接口。
+//
+//   安全边界（三条都必须）：
+//     ① 只接受**相对路径**，且拒绝 ".."：防止 ../.. 跳出上传根目录；
+//     ② 只允许写**已存在的文件**：不新建（新建走原版 create/upload），
+//        避免这个端点变成一个任意文件写入器；
+//     ③ 上限 8MB：编辑文本用不到更大，防止误传大文件打爆内存。
+//
+//   请求：POST /write
+//         form: path=<相对路径>  content=<新内容>
+//   响应：200 {"ok":true,"bytes":N} / 400 / 403 / 404 / 413
+static NSString *OkaWebRootPath(id server) {
+    // GCDWebUploader 的根目录在父类 GCDWebServer 上，私有 ivar _rootDirectoryPath。
+    // 逐层向上找，取到第一个有该 ivar 的类 —— 不写死类名，App 改继承结构也不怕。
+    for (Class c = object_getClass(server); c; c = class_getSuperclass(c)) {
+        Ivar iv = class_getInstanceVariable(c, "_rootDirectoryPath");
+        if (!iv) continue;
+        const char *t = ivar_getTypeEncoding(iv);
+        if (!t || t[0] != '@') continue;
+        id v = *(id *)((char *)(__bridge void *)server + ivar_getOffset(iv));
+        if ([v isKindOfClass:[NSString class]]) return v;
+        if ([v isKindOfClass:[NSURL class]]) return [(NSURL *)v path];
+    }
+    return nil;
+}
+
+// 构造一个 JSON 响应。类名查不到时返回 nil（调用方会退成 404）。
+static id OkaJSONResponse(NSString *json) {
+    Class respCls = NSClassFromString(@"GCDWebServerDataResponse");
+    if (!respCls) return nil;
+    NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+    return ((id (*)(id, SEL, id, id))objc_msgSend)(respCls,
+        NSSelectorFromString(@"responseWithData:contentType:"),
+        data, @"application/json");
+}
+
+// 返回 nil 表示这条请求不归我们管（让原版 handler 处理）。
+static id OkaWriteHandler(id server, id request) {
+    NSString *path = nil;
+    NSString *content = nil;
+
+    // GCDWebServerRequest 的子类里，form 字段在 _query 字典（GET/POST 统一放这儿）。
+    // 用 KVC 取，避免依赖具体子类名。
+    @try {
+        NSDictionary *q = [request valueForKey:@"query"];
+        if ([q isKindOfClass:[NSDictionary class]]) {
+            id p = q[@"path"];
+            id c = q[@"content"];
+            if ([p isKindOfClass:[NSString class]]) path = p;
+            if ([c isKindOfClass:[NSString class]]) content = c;
+        }
+    } @catch (NSException *e) { }
+
+    // 参数不全：不是我们的请求格式，交给原版（它会 404，符合预期）
+    if (!path.length || !content) return nil;
+
+    // --- 校验 ① 相对路径、无 .. ---
+    if ([path hasPrefix:@"/"] || [path containsString:@".."]) {
+        return OkaJSONResponse(@"{\"ok\":false,\"error\":\"path must be relative and must not contain ..\"}");
+    }
+    // --- 校验 ③ 体积上限 ---
+    NSData *data = [content dataUsingEncoding:NSUTF8StringEncoding];
+    if (data.length > 8 * 1024 * 1024) {
+        return OkaJSONResponse(@"{\"ok\":false,\"error\":\"too large (max 8MB)\"}");
+    }
+
+    NSString *root = OkaWebRootPath(server);
+    if (!root.length) return nil;
+
+    NSString *full = [root stringByAppendingPathComponent:path];
+    // ★ 规范化后必须逐字确认在 root 之内。只用 hasPrefix 不够：
+    //   root=/a/b 时，/a/bc 也满足 hasPrefix("/a/b")，那是个兄弟目录。
+    //   加上末尾分隔符再比，才真正是「在目录内」。
+    NSString *rootStd = [root stringByStandardizingPath];
+    NSString *fullStd = [full stringByStandardizingPath];
+    NSString *rootWithSep = [rootStd hasSuffix:@"/"] ? rootStd
+                                                     : [rootStd stringByAppendingString:@"/"];
+    if (![fullStd isEqualToString:rootStd] && ![fullStd hasPrefix:rootWithSep]) {
+        return OkaJSONResponse(@"{\"ok\":false,\"error\":\"path escapes root\"}");
+    }
+
+    // --- 校验 ② 只写已存在的文件 ---
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDir = NO;
+    if (![fm fileExistsAtPath:fullStd isDirectory:&isDir] || isDir) {
+        return OkaJSONResponse(@"{\"ok\":false,\"error\":\"file not found or is a directory\"}");
+    }
+
+    NSError *werr = nil;
+    BOOL ok = [data writeToFile:fullStd options:NSDataWritingAtomic error:&werr];
+    if (!ok) {
+        NSString *msg = werr.localizedDescription ?: @"write failed";
+        NSString *safe = [msg stringByReplacingOccurrencesOfString:@"\"" withString:@"'"];
+        return OkaJSONResponse([NSString stringWithFormat:
+            @"{\"ok\":false,\"error\":\"%@\"}", safe]);
+    }
+
+    return OkaJSONResponse([NSString stringWithFormat:
+        @"{\"ok\":true,\"bytes\":%lu}", (unsigned long)data.length]);
+}
+
+// 把一个 handler 挂到服务上。addHandlerForMethod:path:requestClass:asyncProcessBlock:
+// 是 GCDWebServer 的公开 API —— handler block 收 (request, completionBlock)。
+// 我们只需要同步返回一个 response，所以拿到 request 就直接调 completion。
+static void OkaInstallWriteHandler(id server) {
+    if (!server) return;
+    if (!OkaIsUploader(server)) return;   // 只给上传器装，WebDAV 不碰
+
+    SEL addSel = NSSelectorFromString(
+        @"addHandlerForMethod:path:requestClass:asyncProcessBlock:");
+    if (![server respondsToSelector:addSel]) return;
+
+    Class reqCls = NSClassFromString(@"GCDWebServerRequest");
+    if (!reqCls) return;
+
+    void (^block)(id, void (^)(id)) = ^(id request, void (^completion)(id)) {
+        id resp = OkaWriteHandler(server, request);
+        if (!resp) {
+            // 不归我们管：返回 404，别让请求悬着
+            Class r404 = NSClassFromString(@"GCDWebServerResponse");
+            if (r404) {
+                resp = ((id (*)(id, SEL, NSInteger))objc_msgSend)(r404,
+                    NSSelectorFromString(@"responseWithStatusCode:"), (NSInteger)404);
+            }
+        }
+        if (completion) completion(resp);
+    };
+
+    ((void (*)(id, SEL, NSString *, NSString *, Class, id))objc_msgSend)(
+        server, addSel, @"POST", @"/write", reqCls, [block copy]);
+}
+
 // 轻提示：2.2 秒自动消失，不要求用户点确认。
 static void OkaToast(NSString *msg) {
     UIWindow *win = KeyWindow();
@@ -1727,6 +1863,10 @@ static BOOL my_startWithOptions(id self, SEL _cmd, NSDictionary *options, NSErro
     if (ok) {
         gServerRunning = YES;
         gServerOptions = use;   // v1.6.7：自愈重放用这份（suspend=NO/密码头/端口 fallback 都在内）
+        // v1.7.0：挂上 /write（网页端「编辑 txt 并保存」用）。
+        //   必须在 start 成功之后 —— addHandler 是往已启动的路由表里加，
+        //   启动前调用会随初始化一起被冲掉。
+        OkaInstallWriteHandler(self);
     }
     return ok;
 }

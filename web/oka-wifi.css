@@ -390,6 +390,47 @@ body.oka-compact .container > p.footer { margin-top: 6px; }
   max-width: 100%;
   max-height: 66vh;
 }
+
+/* v1.7.0 文本编辑器：textarea 占满弹窗，底部一行按钮 */
+#oka-preview-modal .oka-editor-wrap {
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+}
+#oka-preview-modal .oka-editor-text {
+  width: 100%;
+  min-height: 46vh;
+  max-height: 58vh;
+  padding: 12px;
+  box-sizing: border-box;
+  font-family: Menlo, Consolas, "Courier New", monospace;
+  line-height: 1.5;
+  color: #222;
+  background: #fff;
+  border: 1px solid #e3e8ec;
+  border-radius: 3px;
+  resize: vertical;
+  /* iOS Safari 对 <16px 的输入控件会自动放大页面，压到 16px 避免误放大 */
+  font-size: max(13px, 16px);
+}
+#oka-preview-modal .oka-editor-text:focus {
+  outline: none;
+  border-color: #3b8fd6;
+  box-shadow: 0 0 0 2px rgba(59, 143, 214, 0.15);
+}
+#oka-preview-modal .oka-editor-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+#oka-preview-modal .oka-editor-stat {
+  font-size: 12px;
+  color: #8a949c;
+  margin-left: 2px;
+}
+#oka-preview-modal .oka-editor-stat.oka-editor-ok { color: #2f9e44; }
+#oka-preview-modal .oka-editor-stat.oka-editor-err { color: #c0392b; }
 #oka-preview-modal .oka-preview-frame {
   display: block;
   width: 100%;
