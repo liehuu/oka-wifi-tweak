@@ -277,7 +277,7 @@
 //     要「现在到底开没开」，带 latch 会让用户以为开着、点下去却启动失败。
 //     新增 authState / latchLeft 两个字段，下次再反馈不一致能直接定性。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.7.4"
+#define OKA_BUILD_TAG @"v1.7.5"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -1458,129 +1458,218 @@ static id OkaJSONResponse(NSString *json) {
         data, @"application/json");
 }
 
-// 从请求里取一个表单字段。三种编码都要支持，因为前端可能用任意一种：
-//   ① multipart/form-data（前端目前用 FormData，最可能的）
-//   ② application/x-www-form-urlencoded（curl -d 的默认）
-//   ③ query string（?path=x&content=y）
+// ── 自己解析请求体 ─────────────────────────────────────────────────────
 //
-// ★ 关键：字段不在基类 GCDWebServerRequest 上，而是在具体子类的 ivar 里。
-//   v1.7.2 只读基类的 _query，multipart 请求的 body 根本没被解析，
-//   path/content 恒为 nil，于是返回 "bad request"。
-//     GCDWebServerMultiPartFormRequest  -> _arguments 字典
-//                                          (值 = GCDWebServerMultiPartArgument)
-//     GCDWebServerURLEncodedFormRequest -> _arguments 字典（值直接是 NSString）
-//   用 KVC 读 _arguments，再按值的类型取 .string 或本身。
-static NSString *OkaFormValue(id request, NSString *key) {
-    // ★ 取 ivar 用「KVC 优先，失败就手读内存」两条路。
-    //   KVC 的 valueForKey: 对纯 ivar（无同名 property）应当能读到，
-    //   但实测在 multipart 请求上拿不到值 —— 可能因为值是 nil，或者
-    //   请求根本没被解析成 MultiPartFormRequest（路由匹配到别的类）。
-    //   所以这里同时把**读到的所有 ivar 名字**报出去，靠返回值自证。
-    NSDictionary *args = nil;
-    NSDictionary *query = nil;
+// ★ 为什么不依赖框架的表单解析：
+//   v1.7.3 注册 GCDWebServerMultiPartFormRequest，实测 reqClass 确实是它，
+//   但 _arguments 恒为空字典（gotKeys="(empty)"）—— 框架只在特定条件下
+//   才解析 body，而且 urlencoded / query 两种编码下直接 500。
+//   与其继续探框架的内部约定，不如注册 GCDWebServerDataRequest（它只把
+//   原始 body 存下来，不做任何校验），我们自己按 Content-Type 解析。
+//   三种编码都自己处理，行为完全可控。
 
-    // ① KVC
+// 取请求的原始 body（NSData）。GCDWebServerDataRequest 的 _data ivar。
+static NSData *OkaRequestBody(id request) {
+    // 先试 KVC（有 data 属性时）
     @try {
-        id a = [request valueForKey:@"arguments"];
-        if ([a isKindOfClass:[NSDictionary class]]) args = a;
+        id d = [request valueForKey:@"data"];
+        if ([d isKindOfClass:[NSData class]]) return d;
     } @catch (NSException *e) { }
-    @try {
-        id q = [request valueForKey:@"query"];
-        if ([q isKindOfClass:[NSDictionary class]]) query = q;
-    } @catch (NSException *e) { }
-
-    // ② 手读 ivar（KVC 失败时兜底）。逐层向上找 _arguments / _query。
-    if (!args || !query) {
-        for (Class c = object_getClass(request); c; c = class_getSuperclass(c)) {
-            if (!args) {
-                Ivar iv = class_getInstanceVariable(c, "_arguments");
-                if (iv && ivar_getTypeEncoding(iv)[0] == '@') {
-                    void *slot = (char *)(__bridge void *)request + ivar_getOffset(iv);
-                    __unsafe_unretained id raw = nil;
-                    memcpy(&raw, slot, sizeof(raw));
-                    if ([raw isKindOfClass:[NSDictionary class]]) args = raw;
-                }
-            }
-            if (!query) {
-                Ivar iv = class_getInstanceVariable(c, "_query");
-                if (iv && ivar_getTypeEncoding(iv)[0] == '@') {
-                    void *slot = (char *)(__bridge void *)request + ivar_getOffset(iv);
-                    __unsafe_unretained id raw = nil;
-                    memcpy(&raw, slot, sizeof(raw));
-                    if ([raw isKindOfClass:[NSDictionary class]]) query = raw;
-                }
-            }
-        }
+    // 再手读 ivar
+    for (Class c = object_getClass(request); c; c = class_getSuperclass(c)) {
+        Ivar iv = class_getInstanceVariable(c, "_data");
+        if (!iv || ivar_getTypeEncoding(iv)[0] != '@') continue;
+        void *slot = (char *)(__bridge void *)request + ivar_getOffset(iv);
+        __unsafe_unretained id raw = nil;
+        memcpy(&raw, slot, sizeof(raw));
+        if ([raw isKindOfClass:[NSData class]]) return raw;
     }
-
-    // ③ 按 key 取值：multipart 的值是 GCDWebServerMultiPartArgument
-    for (NSDictionary *src in @[args ?: [NSDictionary dictionary],
-                                query ?: [NSDictionary dictionary]]) {
-        id v = src[key];
-        if (!v) continue;
-        if ([v isKindOfClass:[NSString class]]) return v;
-        // multipart：先 .string，再 .data
-        @try {
-            id s = [v valueForKey:@"string"];
-            if ([s isKindOfClass:[NSString class]]) return s;
-        } @catch (NSException *e) { }
-        @try {
-            id d = [v valueForKey:@"data"];
-            if ([d isKindOfClass:[NSData class]]) {
-                return [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
-            }
-        } @catch (NSException *e) { }
-    }
-
     return nil;
 }
 
-// 自证：把请求里能读到的字段名 + 类名拼成一段文本，供出错时回显。
-//   没有这个，只能看到 "missing path"，无法判断是「没解析」还是「键名不对」。
-static NSString *OkaDescribeRequest(id request, NSDictionary **outArgs, NSDictionary **outQuery) {
-    NSDictionary *args = nil;
-    NSDictionary *query = nil;
+// 取请求头里的某个值（Content-Type 等）。GCDWebServerRequest 的 _headers 字典。
+static NSString *OkaRequestHeader(id request, NSString *name) {
+    NSDictionary *h = nil;
     @try {
-        id a = [request valueForKey:@"arguments"];
-        if ([a isKindOfClass:[NSDictionary class]]) args = a;
+        id v = [request valueForKey:@"headers"];
+        if ([v isKindOfClass:[NSDictionary class]]) h = v;
     } @catch (NSException *e) { }
-    @try {
-        id q = [request valueForKey:@"query"];
-        if ([q isKindOfClass:[NSDictionary class]]) query = q;
-    } @catch (NSException *e) { }
-    if (!args) {
+    if (!h) {
         for (Class c = object_getClass(request); c; c = class_getSuperclass(c)) {
-            Ivar iv = class_getInstanceVariable(c, "_arguments");
+            Ivar iv = class_getInstanceVariable(c, "_headers");
             if (!iv || ivar_getTypeEncoding(iv)[0] != '@') continue;
             void *slot = (char *)(__bridge void *)request + ivar_getOffset(iv);
             __unsafe_unretained id raw = nil;
             memcpy(&raw, slot, sizeof(raw));
-            if ([raw isKindOfClass:[NSDictionary class]]) { args = raw; break; }
+            if ([raw isKindOfClass:[NSDictionary class]]) { h = raw; break; }
         }
     }
-    if (outArgs) *outArgs = args;
-    if (outQuery) *outQuery = query;
-    if (args.count) return [args.allKeys componentsJoinedByString:@","];
-    if (query.count) return [query.allKeys componentsJoinedByString:@","];
-    return @"(empty)";
+    // 头名大小写不敏感
+    for (NSString *k in h) {
+        if ([k caseInsensitiveCompare:name] == NSOrderedSame) return h[k];
+    }
+    return nil;
 }
 
-// 返回 nil 表示这条请求不归我们管。
-static id OkaWriteHandler(id server, id request) {
-    NSString *path = OkaFormValue(request, @"path");
-    NSString *content = OkaFormValue(request, @"content");
+// URL 解码（+ 号转空格，%XX 转字节）。
+//   自己实现而不用 CFURLCreateStringByReplacingPercentEscapes：
+//   那个函数已被标废弃，且对非法转义返回 NULL，「content」里带 % 时
+//   会把整个字段吞掉。手写版逐字节处理，非法序列原样保留。
+static NSString *OkaURLDecode(NSString *s) {
+    if (!s.length) return @"";
+    NSData *in = [s dataUsingEncoding:NSUTF8StringEncoding];
+    if (!in.length) return @"";
 
-    // 参数不全：把 request 的实际类名和能读到的键名报出去 —— 这是最后一次
+    const unsigned char *p = in.bytes;
+    NSUInteger n = in.length;
+    NSMutableData *out = [NSMutableData dataWithCapacity:n];
+    for (NSUInteger i = 0; i < n; i++) {
+        unsigned char c = p[i];
+        if (c == '+') {
+            unsigned char sp = ' ';
+            [out appendBytes:&sp length:1];
+        } else if (c == '%' && i + 2 < n) {
+            unsigned char hi = p[i + 1], lo = p[i + 2];
+            int h = (hi >= '0' && hi <= '9') ? hi - '0'
+                  : (hi >= 'a' && hi <= 'f') ? hi - 'a' + 10
+                  : (hi >= 'A' && hi <= 'F') ? hi - 'A' + 10 : -1;
+            int l = (lo >= '0' && lo <= '9') ? lo - '0'
+                  : (lo >= 'a' && lo <= 'f') ? lo - 'a' + 10
+                  : (lo >= 'A' && lo <= 'F') ? lo - 'A' + 10 : -1;
+            if (h >= 0 && l >= 0) {
+                unsigned char b = (unsigned char)((h << 4) | l);
+                [out appendBytes:&b length:1];
+                i += 2;
+            } else {
+                [out appendBytes:&c length:1];   // 非法转义，原样保留
+            }
+        } else {
+            [out appendBytes:&c length:1];
+        }
+    }
+    NSString *r = [[NSString alloc] initWithData:out encoding:NSUTF8StringEncoding];
+    return r ?: s;
+}
+
+// 从 application/x-www-form-urlencoded 的 body 里取字段
+static NSString *OkaValueFromURLEncoded(NSData *body, NSString *key) {
+    if (!body.length) return nil;
+    NSString *s = [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding];
+    if (!s) return nil;
+    for (NSString *pair in [s componentsSeparatedByString:@"&"]) {
+        NSRange eq = [pair rangeOfString:@"="];
+        if (eq.location == NSNotFound) continue;
+        NSString *k = [pair substringToIndex:eq.location];
+        NSString *v = [pair substringFromIndex:eq.location + 1];
+        if ([OkaURLDecode(k) isEqualToString:key]) return OkaURLDecode(v);
+    }
+    return nil;
+}
+
+// 从 multipart/form-data 的 body 里取字段。
+//   手工解析：找 boundary，按 --boundary 分段，每段有 header 和 content。
+//   只处理我们需要的两个字段，不追求完整 MIME 实现。
+static NSString *OkaValueFromMultipart(NSData *body, NSString *key, NSString *contentType) {
+    if (!body.length || !contentType.length) return nil;
+
+    // 从 Content-Type 里取 boundary=
+    NSRange br = [contentType rangeOfString:@"boundary="];
+    if (br.location == NSNotFound) return nil;
+    NSString *b = [contentType substringFromIndex:br.location + br.length];
+    if ([b hasPrefix:@"\""]) {
+        NSRange e = [[b substringFromIndex:1] rangeOfString:@"\""];
+        if (e.location != NSNotFound) b = [b substringWithRange:NSMakeRange(1, e.location)];
+    } else {
+        NSRange semi = [b rangeOfString:@";"];
+        if (semi.location != NSNotFound) b = [b substringToIndex:semi.location];
+    }
+    b = [b stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+    if (!b.length) return nil;
+
+    NSString *delim = [@"--" stringByAppendingString:b];
+    NSString *raw = [[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding];
+    if (!raw) return nil;
+
+    for (NSString *part in [raw componentsSeparatedByString:delim]) {
+        // 每段形如：\r\nContent-Disposition: form-data; name="path"\r\n\r\n值\r\n
+        NSRange hdrEnd = [part rangeOfString:@"\r\n\r\n"];
+        if (hdrEnd.location == NSNotFound) continue;
+        NSString *hdr = [part substringToIndex:hdrEnd.location];
+        NSString *val = [part substringFromIndex:hdrEnd.location + 4];
+        // 去掉尾部的 \r\n
+        while ([val hasSuffix:@"\r\n"] || [val hasSuffix:@"\n"]) {
+            val = [val substringToIndex:val.length - ([val hasSuffix:@"\r\n"] ? 2 : 1)];
+        }
+        // 判断这一段是不是我们要的字段
+        NSString *needle = [NSString stringWithFormat:@"name=\"%@\"", key];
+        if ([hdr rangeOfString:needle].location == NSNotFound) continue;
+        return val;
+    }
+    return nil;
+}
+
+// 统一入口：按 Content-Type 分派，再补一次 query string。
+static NSString *OkaFormValue(id request, NSString *key) {
+    NSString *ct = OkaRequestHeader(request, @"Content-Type") ?: @"";
+    NSData *body = OkaRequestBody(request);
+
+    NSString *v = nil;
+    if ([ct rangeOfString:@"multipart/form-data"
+                  options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        v = OkaValueFromMultipart(body, key, ct);
+    } else if ([ct rangeOfString:@"x-www-form-urlencoded"
+                         options:NSCaseInsensitiveSearch].location != NSNotFound) {
+        v = OkaValueFromURLEncoded(body, key);
+    }
+    if (v != nil) return v;
+
+    // 兜底：urlencoded 格式的 body（有的客户端不带 Content-Type）
+    if (!v && body.length) {
+        v = OkaValueFromURLEncoded(body, key);
+        if (v != nil) return v;
+    }
+
+    // 再兜底：query string
+    @try {
+        id q = [request valueForKey:@"query"];
+        if ([q isKindOfClass:[NSDictionary class]]) {
+            id qv = ((NSDictionary *)q)[key];
+            if ([qv isKindOfClass:[NSString class]]) return qv;
+        }
+    } @catch (NSException *e) { }
+    for (Class c = object_getClass(request); c; c = class_getSuperclass(c)) {
+        Ivar iv = class_getInstanceVariable(c, "_query");
+        if (!iv || ivar_getTypeEncoding(iv)[0] != '@') continue;
+        void *slot = (char *)(__bridge void *)request + ivar_getOffset(iv);
+        __unsafe_unretained id raw = nil;
+        memcpy(&raw, slot, sizeof(raw));
+        if ([raw isKindOfClass:[NSDictionary class]]) {
+            id qv = ((NSDictionary *)raw)[key];
+            if ([qv isKindOfClass:[NSString class]]) return qv;
+        }
+    }
+    return nil;
+}
+
+// 诊断：报告实际收到的 Content-Type、body 长度，用于定位解析失败。
+static NSString *OkaDescribeRequest(id request) {
+    NSString *ct = OkaRequestHeader(request, @"Content-Type") ?: @"(none)";
+    NSData *body = OkaRequestBody(request);
+    NSString *cls = NSStringFromClass(object_getClass(request));
+    return [NSString stringWithFormat:@"%@|ctype=%@|bodylen=%lu",
+            cls, ct, (unsigned long)body.length];
+}
+// 参数不全：把 request 的实际类名和能读到的键名报出去 —— 这是最后一次
     //   盲猜的替代品，直接告诉我们「解析到没解析到」。
     if (!path.length) {
-        NSString *keys = OkaDescribeRequest(request, NULL, NULL);
+        NSString *keys = OkaDescribeRequest(request);
         NSString *cls = NSStringFromClass(object_getClass(request));
         return OkaJSONResponse([NSString stringWithFormat:
             @"{\"ok\":false,\"error\":\"missing path\","
              "\"reqClass\":\"%@\",\"gotKeys\":\"%@\"}", cls, keys]);
     }
     if (content == nil) {
-        NSString *keys = OkaDescribeRequest(request, NULL, NULL);
+        NSString *keys = OkaDescribeRequest(request);
         return OkaJSONResponse([NSString stringWithFormat:
             @"{\"ok\":false,\"error\":\"missing content\",\"gotKeys\":\"%@\"}", keys]);
     }
@@ -1661,15 +1750,14 @@ static BOOL OkaInstallWriteHandler(id server) {
         @"addHandlerForMethod:path:requestClass:processBlock:");
     if (![server respondsToSelector:addSel]) return NO;
 
-    // ★ requestClass 必须指定**能解析表单体**的子类，不能用基类。
-    //   GCDWebServerRequest 只解析 URL 和 header，不读 body，所以
-    //   multipart / urlencoded 的字段一个都取不到（v1.7.2 就栽在这，
-    //   前端看到的是 "bad request"）。
-    //   前端用 FormData 走 multipart -> 首选 MultiPartFormRequest；
-    //   框架更老没有这个类时退回 URLEncodedForm（curl -d 仍能用）。
-    Class reqCls = NSClassFromString(@"GCDWebServerMultiPartFormRequest");
-    if (!reqCls) reqCls = NSClassFromString(@"GCDWebServerURLEncodedFormRequest");
-    if (!reqCls) reqCls = NSClassFromString(@"GCDWebServerDataRequest");
+    // ★ requestClass 用 GCDWebServerDataRequest：它只把原始 body 存进 _data，
+//   不做任何格式校验，也不会因为 Content-Type 不匹配而 500。
+//   我们自己在 OkaFormValue 里按 Content-Type 解析 multipart / urlencoded。
+//
+//   ★★ 不要用 GCDWebServerMultiPartFormRequest：实测（v1.7.3）reqClass
+//   确实是它，但 _arguments 恒为空字典，而且 urlencoded / query 两种编码
+//   下框架直接 500 —— 它的解析有前置条件，我们满足不了。
+Class reqCls = NSClassFromString(@"GCDWebServerDataRequest");
     if (!reqCls) reqCls = NSClassFromString(@"GCDWebServerRequest");
     if (!reqCls) return NO;
 
