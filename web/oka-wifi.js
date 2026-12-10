@@ -3818,5 +3818,51 @@
         }
       } catch (ignored) {}
     }
+
+    // ★ v1.7.6：URL 深链 —— ?edit=<相对路径> 自动打开该文件的预览/编辑窗。
+    //   用途：桌面/任务栏快捷方式指向
+    //     http://<host>:5426/?edit=My%20Talk.txt
+    //   点一下直接进编辑窗，不用每次在列表里翻。
+    //   放在 ready 末尾：此时列表、预览组件都已初始化。
+    try {
+      var dp = new URLSearchParams(window.location.search).get('edit');
+      if (dp) {
+        var rel = dp.replace(/^\/+/, '');
+        var slash = rel.lastIndexOf('/');
+        var leaf = slash >= 0 ? rel.substring(slash + 1) : rel;
+        var parent = slash >= 0 ? '/' + rel.substring(0, slash) : '/';
+        var wantPath = (parent === '/' ? '/' : parent + '/') + leaf;
+
+        // 深链指向子目录时先切过去
+        if (curPath() !== parent && typeof window._reload === 'function') {
+          window._reload(parent);
+        }
+
+        // 等列表里出现这个文件再开预览（最多 4 秒）。不用固定延时：
+        //   网络慢的机器上固定 300ms 会抢跑，弹窗被原版紧接着的渲染盖掉。
+        var elapsed = 0;
+        var step = function () {
+          var hasRow = false;
+          $('#oka-list tr, .files tr, table tbody tr').each(function () {
+            if ($.trim($(this).find('a').first().text()) === leaf) {
+              hasRow = true;
+              return false;   // 跳出 each
+            }
+          });
+          if (!hasRow && elapsed < 4000) {
+            elapsed += 100;
+            setTimeout(step, 100);
+            return;
+          }
+          // 没有对应行也照样打开 —— 预览只依赖 path，不依赖列表行
+          openPreview({ path: wantPath, name: leaf });
+          // 清掉 ?edit=，否则关掉弹窗后刷新又弹出来
+          try {
+            window.history.replaceState({}, '', window.location.pathname);
+          } catch (e2) {}
+        };
+        setTimeout(step, 200);
+      }
+    } catch (e) {}
   });
 })();
