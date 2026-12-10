@@ -277,7 +277,7 @@
 //     要「现在到底开没开」，带 latch 会让用户以为开着、点下去却启动失败。
 //     新增 authState / latchLeft 两个字段，下次再反馈不一致能直接定性。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.7.2"
+#define OKA_BUILD_TAG @"v1.7.3"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -1458,25 +1458,68 @@ static id OkaJSONResponse(NSString *json) {
         data, @"application/json");
 }
 
-// 返回 nil 表示这条请求不归我们管（让原版 handler 处理）。
-static id OkaWriteHandler(id server, id request) {
-    NSString *path = nil;
-    NSString *content = nil;
-
-    // GCDWebServerRequest 的子类里，form 字段在 _query 字典（GET/POST 统一放这儿）。
-    // 用 KVC 取，避免依赖具体子类名。
+// 从请求里取一个表单字段。三种编码都要支持，因为前端可能用任意一种：
+//   ① multipart/form-data（前端目前用 FormData，最可能的）
+//   ② application/x-www-form-urlencoded（curl -d 的默认）
+//   ③ query string（?path=x&content=y）
+//
+// ★ 关键：字段不在基类 GCDWebServerRequest 上，而是在具体子类的 ivar 里。
+//   v1.7.2 只读基类的 _query，multipart 请求的 body 根本没被解析，
+//   path/content 恒为 nil，于是返回 "bad request"。
+//     GCDWebServerMultiPartFormRequest  -> _arguments 字典
+//                                          (值 = GCDWebServerMultiPartArgument)
+//     GCDWebServerURLEncodedFormRequest -> _arguments 字典（值直接是 NSString）
+//   用 KVC 读 _arguments，再按值的类型取 .string 或本身。
+static NSString *OkaFormValue(id request, NSString *key) {
+    // ① 先试 _arguments（multipart / urlencoded 子类都有）
     @try {
-        NSDictionary *q = [request valueForKey:@"query"];
-        if ([q isKindOfClass:[NSDictionary class]]) {
-            id p = q[@"path"];
-            id c = q[@"content"];
-            if ([p isKindOfClass:[NSString class]]) path = p;
-            if ([c isKindOfClass:[NSString class]]) content = c;
+        id args = [request valueForKey:@"arguments"];
+        if ([args isKindOfClass:[NSDictionary class]]) {
+            id v = ((NSDictionary *)args)[key];
+            if ([v isKindOfClass:[NSString class]]) return v;
+            // multipart 的值是 GCDWebServerMultiPartArgument，它有个 string 属性
+            if (v) {
+                @try {
+                    id s = [v valueForKey:@"string"];
+                    if ([s isKindOfClass:[NSString class]]) return s;
+                } @catch (NSException *e) { }
+                // 有的版本把内容放在 data 里
+                @try {
+                    id d = [v valueForKey:@"data"];
+                    if ([d isKindOfClass:[NSData class]]) {
+                        return [[NSString alloc] initWithData:d
+                                                     encoding:NSUTF8StringEncoding];
+                    }
+                } @catch (NSException *e) { }
+            }
         }
     } @catch (NSException *e) { }
 
-    // 参数不全：不是我们的请求格式，交给原版（它会 404，符合预期）
-    if (!path.length || !content) return nil;
+    // ② 再试 _query（query string 参数）
+    @try {
+        id q = [request valueForKey:@"query"];
+        if ([q isKindOfClass:[NSDictionary class]]) {
+            id v = ((NSDictionary *)q)[key];
+            if ([v isKindOfClass:[NSString class]]) return v;
+        }
+    } @catch (NSException *e) { }
+
+    return nil;
+}
+
+// 返回 nil 表示这条请求不归我们管。
+static id OkaWriteHandler(id server, id request) {
+    NSString *path = OkaFormValue(request, @"path");
+    NSString *content = OkaFormValue(request, @"content");
+
+    // 参数不全：把实际收到的键报出来，方便定位是「没解析到」还是「前端没发」
+    if (!path.length) {
+        return OkaJSONResponse(@"{\"ok\":false,\"error\":\"missing path\","
+                               @"\"hint\":\"post multipart/form-data or urlencoded with path & content\"}");
+    }
+    if (content == nil) {
+        return OkaJSONResponse(@"{\"ok\":false,\"error\":\"missing content\"}");
+    }
 
     // --- 校验 ① 相对路径、无 .. ---
     if ([path hasPrefix:@"/"] || [path containsString:@".."]) {
@@ -1489,7 +1532,11 @@ static id OkaWriteHandler(id server, id request) {
     }
 
     NSString *root = OkaWebRootPath(server);
-    if (!root.length) return nil;
+    if (!root.length) {
+        // 拿不到根目录 —— 说明 ivar 名又不对了。明确报出来，不要静默 404
+        //   （v1.7.0/1.7.1 就因为静默返回 nil，看起来像端点不存在）。
+        return OkaJSONResponse(@"{\"ok\":false,\"error\":\"cannot resolve upload root\"}");
+    }
 
     NSString *full = [root stringByAppendingPathComponent:path];
     // ★ 规范化后必须逐字确认在 root 之内。只用 hasPrefix 不够：
@@ -1550,7 +1597,16 @@ static BOOL OkaInstallWriteHandler(id server) {
         @"addHandlerForMethod:path:requestClass:processBlock:");
     if (![server respondsToSelector:addSel]) return NO;
 
-    Class reqCls = NSClassFromString(@"GCDWebServerRequest");
+    // ★ requestClass 必须指定**能解析表单体**的子类，不能用基类。
+    //   GCDWebServerRequest 只解析 URL 和 header，不读 body，所以
+    //   multipart / urlencoded 的字段一个都取不到（v1.7.2 就栽在这，
+    //   前端看到的是 "bad request"）。
+    //   前端用 FormData 走 multipart -> 首选 MultiPartFormRequest；
+    //   框架更老没有这个类时退回 URLEncodedForm（curl -d 仍能用）。
+    Class reqCls = NSClassFromString(@"GCDWebServerMultiPartFormRequest");
+    if (!reqCls) reqCls = NSClassFromString(@"GCDWebServerURLEncodedFormRequest");
+    if (!reqCls) reqCls = NSClassFromString(@"GCDWebServerDataRequest");
+    if (!reqCls) reqCls = NSClassFromString(@"GCDWebServerRequest");
     if (!reqCls) return NO;
 
     // 按实例去重：同一 server 只注册一次；不同实例（重启后新建）都要注册。
