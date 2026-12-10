@@ -1659,19 +1659,28 @@ static NSString *OkaDescribeRequest(id request) {
     return [NSString stringWithFormat:@"%@|ctype=%@|bodylen=%lu",
             cls, ct, (unsigned long)body.length];
 }
-// 参数不全：把 request 的实际类名和能读到的键名报出去 —— 这是最后一次
-    //   盲猜的替代品，直接告诉我们「解析到没解析到」。
+
+// 返回 nil 表示这条请求不归我们管。
+static id OkaWriteHandler(id server, id request) {
+    NSString *path = OkaFormValue(request, @"path");
+    NSString *content = OkaFormValue(request, @"content");
+
+    // 参数不全：把实际收到的类名 / Content-Type / body 长度报出去，
+    //   这样一眼能看出是「body 没收到」还是「编码没识别对」。
     if (!path.length) {
         NSString *keys = OkaDescribeRequest(request);
-        NSString *cls = NSStringFromClass(object_getClass(request));
         return OkaJSONResponse([NSString stringWithFormat:
-            @"{\"ok\":false,\"error\":\"missing path\","
-             "\"reqClass\":\"%@\",\"gotKeys\":\"%@\"}", cls, keys]);
+            @"{\"ok\":false,\"error\":\"missing path\",\"diag\":\"%@\"}", keys]);
     }
     if (content == nil) {
         NSString *keys = OkaDescribeRequest(request);
         return OkaJSONResponse([NSString stringWithFormat:
-            @"{\"ok\":false,\"error\":\"missing content\",\"gotKeys\":\"%@\"}", keys]);
+            @"{\"ok\":false,\"error\":\"missing content\",\"diag\":\"%@\"}", keys]);
+    }
+    if (content == nil) {
+        NSString *keys = OkaDescribeRequest(request);
+        return OkaJSONResponse([NSString stringWithFormat:
+            @"{\"ok\":false,\"error\":\"missing content\",\"diag\":\"%@\"}", keys]);
     }
 
     // --- 校验 ① 相对路径、无 .. ---
