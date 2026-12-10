@@ -277,7 +277,7 @@
 //     要「现在到底开没开」，带 latch 会让用户以为开着、点下去却启动失败。
 //     新增 authState / latchLeft 两个字段，下次再反馈不一致能直接定性。
 //   build.sh 有一条判据查它（buildTagMatch），漏改直接构建失败。
-#define OKA_BUILD_TAG @"v1.7.1"
+#define OKA_BUILD_TAG @"v1.7.2"
 
 static NSString *const kPrefsPath = @"/var/mobile/Library/Preferences/com.oka.wifitweak.plist";
 
@@ -1422,10 +1422,15 @@ static void OkaSaveWebAuth(NSString *user, NSString *pass) {
 //         form: path=<相对路径>  content=<新内容>
 //   响应：200 {"ok":true,"bytes":N} / 400 / 403 / 404 / 413
 static NSString *OkaWebRootPath(id server) {
-    // GCDWebUploader 的根目录在父类 GCDWebServer 上，私有 ivar _rootDirectoryPath。
-    // 逐层向上找，取到第一个有该 ivar 的类 —— 不写死类名，App 改继承结构也不怕。
+    // 根目录 ivar 名是 **_uploadDirectory**（实测 framework 二进制里的符号，
+    //   GCDWebUploader 自己的 ivar），不是 _rootDirectoryPath。
+    //   v1.7.0/1.7.1 写错名字导致这里恒返回 nil -> handler 走 bad request,
+    //   /write 实际不可用。多列几个候选名做兜底，App 换版本改了也不怕。
+    static const char *kNames[] = { "_uploadDirectory", "_rootDirectoryPath",
+                                    "_rootDirectory", "_directory" };
     for (Class c = object_getClass(server); c; c = class_getSuperclass(c)) {
-        Ivar iv = class_getInstanceVariable(c, "_rootDirectoryPath");
+      for (int k = 0; k < (int)(sizeof(kNames) / sizeof(kNames[0])); ++k) {
+        Ivar iv = class_getInstanceVariable(c, kNames[k]);
         if (!iv) continue;
         const char *t = ivar_getTypeEncoding(iv);
         if (!t || t[0] != '@') continue;
@@ -1436,8 +1441,9 @@ static NSString *OkaWebRootPath(id server) {
         __unsafe_unretained id raw = nil;
         memcpy(&raw, slot, sizeof(raw));
         id v = raw;
-        if ([v isKindOfClass:[NSString class]]) return v;
+        if ([v isKindOfClass:[NSString class]] && [v length]) return v;
         if ([v isKindOfClass:[NSURL class]]) return [(NSURL *)v path];
+      }
     }
     return nil;
 }
@@ -1517,35 +1523,63 @@ static id OkaWriteHandler(id server, id request) {
         @"{\"ok\":true,\"bytes\":%lu}", (unsigned long)data.length]);
 }
 
-// 把一个 handler 挂到服务上。addHandlerForMethod:path:requestClass:asyncProcessBlock:
-// 是 GCDWebServer 的公开 API —— handler block 收 (request, completionBlock)。
-// 我们只需要同步返回一个 response，所以拿到 request 就直接调 completion。
-static void OkaInstallWriteHandler(id server) {
-    if (!server) return;
-    if (!OkaIsUploader(server)) return;   // 只给上传器装，WebDAV 不碰
+// 把 /write 挂到服务上。
+//
+// ★ 必须用 addHandlerForMethod:path:requestClass:processBlock:（同步版），
+//   不能用 asyncProcessBlock: 那个变体 —— 后者要我们自己持有并调用
+//   completion block，GCDWebServer 在有多个 handler 时对 completion 的
+//   调用时机有额外约束，写错就是静默不响应。
+//
+// ★★ 调用时机决定了它生不生效：GCDWebServer 在 startWithOptions: 时会对
+//   handler 表做快照，**之后再 addHandler 不会进入当前路由**。所以这个
+//   函数必须在 -[GCDWebUploader initWithUploadDirectory:] 里调（见
+//   my_initWithUploadDirectory），不能放在 start 成功之后 —— v1.7.0/1.7.1
+//   两次都栽在这，表现就是「端点 404，插件版本号却是新的」。
+static BOOL OkaInstallWriteHandler(id server) {
+    if (!server) return NO;
+
+    // 判定放宽：不是 WebDAV 宿主就装。
+    //   ★ 不用 OkaIsUploader 严格判等 —— 那个函数是给认证注入用的，必须
+    //     精确认 GCDWebUploader（WebDAV 的账号密码由 App 生成，覆盖会坏）。
+    //     /write 的副作用只是「多一个 POST 路由」，装到别的 GCDWebServer
+    //     子类上也无害，反而是严格判等漏装时的兜底。
+    Class davCls = NSClassFromString(@"GCDWebDAVServer");
+    if (davCls && [server isKindOfClass:davCls]) return NO;
 
     SEL addSel = NSSelectorFromString(
-        @"addHandlerForMethod:path:requestClass:asyncProcessBlock:");
-    if (![server respondsToSelector:addSel]) return;
+        @"addHandlerForMethod:path:requestClass:processBlock:");
+    if (![server respondsToSelector:addSel]) return NO;
 
     Class reqCls = NSClassFromString(@"GCDWebServerRequest");
-    if (!reqCls) return;
+    if (!reqCls) return NO;
 
-    void (^block)(id, void (^)(id)) = ^(id request, void (^completion)(id)) {
-        id resp = OkaWriteHandler(server, request);
-        if (!resp) {
-            // 不归我们管：返回 404，别让请求悬着
-            Class r404 = NSClassFromString(@"GCDWebServerResponse");
-            if (r404) {
-                resp = ((id (*)(id, SEL, NSInteger))objc_msgSend)(r404,
-                    NSSelectorFromString(@"responseWithStatusCode:"), (NSInteger)404);
-            }
-        }
-        if (completion) completion(resp);
+    // 按实例去重：同一 server 只注册一次；不同实例（重启后新建）都要注册。
+    //   用单例 BOOL 会漏掉「第一个实例已释放、第二个实例没注册」这种情形。
+    static NSHashTable *registered = nil;
+    if (!registered) registered = [NSHashTable weakObjectsHashTable];
+    if ([registered containsObject:server]) return YES;
+
+    // block 必须赋给具体 block 类型变量，ARC 才会把它拷到堆上。
+    //   写成 `id b = ^...` 不会 copy，函数返回后是悬垂指针。
+    typedef id (^OkaWriteBlock_t)(id);
+    __weak id weakServer = server;
+    OkaWriteBlock_t block = ^id(id request) {
+        id strong = weakServer;
+        if (!strong) return OkaJSONResponse(@"{\"ok\":false,\"error\":\"server gone\"}");
+        id resp = OkaWriteHandler(strong, request);
+        if (resp) return resp;
+        // 参数不全 / root 取不到：回明确错误，不要返回 nil
+        return OkaJSONResponse(@"{\"ok\":false,\"error\":\"bad request\"}");
     };
 
-    ((void (*)(id, SEL, NSString *, NSString *, Class, id))objc_msgSend)(
-        server, addSel, @"POST", @"/write", reqCls, [block copy]);
+    @try {
+        ((void (*)(id, SEL, NSString *, NSString *, Class, id))objc_msgSend)(
+            server, addSel, @"POST", @"/write", reqCls, (id)block);
+        [registered addObject:server];
+        return YES;
+    } @catch (NSException *e) {
+        return NO;
+    }
 }
 
 // 轻提示：2.2 秒自动消失，不要求用户点确认。
@@ -1869,10 +1903,12 @@ static BOOL my_startWithOptions(id self, SEL _cmd, NSDictionary *options, NSErro
     if (ok) {
         gServerRunning = YES;
         gServerOptions = use;   // v1.6.7：自愈重放用这份（suspend=NO/密码头/端口 fallback 都在内）
-        // v1.7.0：挂上 /write（网页端「编辑 txt 并保存」用）。
-        //   必须在 start 成功之后 —— addHandler 是往已启动的路由表里加，
-        //   启动前调用会随初始化一起被冲掉。
-        OkaInstallWriteHandler(self);
+        // v1.7.2：/write 不在这里注册。
+        //   GCDWebServer 在 startWithOptions: 里对 handler 表做快照，之后
+        //   addHandler 不会进入当前路由 —— v1.7.0/1.7.1 两次都在这里注册，
+        //   表现是「端点 404，版本号却是新的」。正确时机是
+        //   -[GCDWebUploader initWithUploadDirectory:]，见 my_initWithUploadDirectory。
+        //   （自愈重放复用同一个 server 实例，init 早就跑过了，不需要补。）
     }
     return ok;
 }
@@ -4734,7 +4770,14 @@ static void OkaRegisterRawHandler(id server) {
 static id (*orig_initWithUploadDirectory)(id, SEL, NSString *);
 static id my_initWithUploadDirectory(id self, SEL _cmd, NSString *path) {
     id r = orig_initWithUploadDirectory(self, _cmd, path);
-    if (r) { OkaRegisterRawHandler(r); }
+    if (r) {
+        OkaRegisterRawHandler(r);
+        // ★ v1.7.2：/write 也在这里注册 —— 这是**唯一可靠时机**。
+        //   GCDWebServer 在 startWithOptions: 里对 handler 表做快照，
+        //   快照之后 addHandler 不会进入当前路由（实测：端点 404，
+        //   而版本号明明是新的）。init 阶段注册一定早于启动。
+        OkaInstallWriteHandler(r);
+    }
     return r;
 }
 
